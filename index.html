@@ -249,7 +249,7 @@
             <div class="metric-label" data-i18n="phil.stat.deps.label">External Dependencies</div>
             <div class="metric-sub" data-i18n="phil.stat.deps.sub">No LLVM · No Clang · No system ld</div>
           </div>
-          <a class="metric-cell metric-link metal-card anim-card" href="https://fero-lang.github.io/benchmark/" target="_blank" rel="noopener">
+          <a class="metric-cell metric-link metal-card anim-card" href="https://fero-lang.github.io/benchmark/?metric=compile_ms" target="_blank" rel="noopener">
             <span class="metric-cta" data-i18n="phil.stat.bench.cta">Benchmarks ↗</span>
             <div class="metric-val molten-text"><span data-count-to="68.9" data-count-decimals="1">68.9</span><span class="metric-unit">ms</span></div>
             <div class="metric-label" data-i18n="phil.stat.compile.label">Geomean Compile Time</div>
@@ -260,7 +260,7 @@
             <div class="metric-label" data-i18n="phil.stat.targets.label">Built-in Targets</div>
             <div class="metric-sub" data-i18n="phil.stat.targets.sub">macOS · Linux · Windows · Android · Wasm</div>
           </div>
-          <a class="metric-cell metric-link metal-card anim-card" href="https://fero-lang.github.io/benchmark/" target="_blank" rel="noopener">
+          <a class="metric-cell metric-link metal-card anim-card" href="https://fero-lang.github.io/benchmark/?metric=binary_kb" target="_blank" rel="noopener">
             <span class="metric-cta" data-i18n="phil.stat.bench.cta">Benchmarks ↗</span>
             <div class="metric-val"><span data-count-to="189" data-count-decimals="0">189</span><span class="metric-unit">KB</span></div>
             <div class="metric-label" data-i18n="phil.stat.size.label">Geomean Binary Size</div>
@@ -504,7 +504,7 @@
 
             <div class="bench-foot">
               <span class="hw-pill">Apple M4 (10-core) · 24 GB · macOS 15.7 · 20 Benchmarks</span>
-              <a class="text-link" href="https://fero-lang.github.io/benchmark/" target="_blank" rel="noopener">
+              <a class="text-link" id="bench-ext-link" href="https://fero-lang.github.io/benchmark/?metric=compile_ms" target="_blank" rel="noopener">
                 <span data-i18n="bench.cta">Explore Full Interactive Benchmarks</span> →
               </a>
             </div>
@@ -923,6 +923,6 @@ fero build --target js-wasm32 -s</code></pre>
     </div>
   </div>
 
-  <script type="module" src="app.js?v=25"></script>
+  <script type="module" src="app.js?v=26"></script>
 </body>
 </html>

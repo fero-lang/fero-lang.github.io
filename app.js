@@ -394,14 +394,28 @@ function renderToolchain() {
 // Benchmarks
 // ============================================================================
 function initBenchmarks() {
+  const BENCH_QUERY = {
+    compile: "compile_ms",
+    runtime: "median_ms",
+    binary: "binary_kb",
+    memory: "peak_rss_mb",
+  };
+  const syncBenchLink = () => {
+    const ext = document.getElementById("bench-ext-link");
+    if (!ext) return;
+    const q = BENCH_QUERY[currentMetric] || "compile_ms";
+    ext.href = `https://fero-lang.github.io/benchmark/?metric=${q}`;
+  };
   document.querySelectorAll("#bench-tabs .chip").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("#bench-tabs .chip").forEach((b) => b.classList.remove("is-active"));
       btn.classList.add("is-active");
       currentMetric = btn.getAttribute("data-metric");
+      syncBenchLink();
       renderBenchmarks(true);
     });
   });
+  syncBenchLink();
 
   renderBenchmarks(false);
   renderSpotlight();
