@@ -1,4 +1,4 @@
-import { I18N } from "./i18n.js?v=12";
+import { I18N } from "./i18n.js?v=13";
 import {
   BENCH_HIGHLIGHTS,
   BENCH_SUMMARY,
@@ -1436,7 +1436,7 @@ async function initPhysics3dWasm() {
           title: t("eco.p3d.modal.title"),
           sub: t("eco.p3d.modal.sub"),
           file: "physics3d-wasm/src/lib.fr",
-          pills: ["physics 0.2 (3D)", "WebGPU · WebGL2", "0.21s build"],
+          pills: ["physics (3D)", "WebGPU · WebGL2", "Pure Fero"],
           code: PHYSICS3D_SOURCE_EXCERPT,
         });
       }

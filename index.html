@@ -220,7 +220,7 @@
               </div>
             </div>
             <p class="plaque-body" data-i18n="phil.ferrum.body">
-              The clean, unadorned metal beneath Rust. Move semantics, borrow checking, deterministic Drop, and zero-overhead unwinding without a garbage collector or runtime tax.
+              The clean, unadorned metal beneath Rust. Compile-time ownership, borrow checking, and deterministic cleanup — memory safety with zero garbage collector or runtime tax.
             </p>
           </article>
 
@@ -237,7 +237,7 @@
               </div>
             </div>
             <p class="plaque-body" data-i18n="phil.fero.body">
-              Engineered to carry real production workloads at minimal weight: self-hosted to a stage2 == stage3 fixed point, compiling in tens of milliseconds into compact native executables.
+              Engineered to carry real production workloads at minimal weight: zero toolchain setup, millisecond builds, and compact standalone native executables.
             </p>
           </article>
         </div>
@@ -366,7 +366,7 @@
           <div class="bento-card metal-card reveal" id="ownership-demo-card">
             <h3 class="bento-title" data-i18n="arch.safety.title">Ownership Without GC</h3>
             <p class="bento-desc" data-i18n="arch.safety.desc">
-              Compile-time move semantics, lexical borrow checking, deterministic Drop, and unwind tables — delivering predictable sub-millisecond latency and 5.3 MB median memory.
+              Compile-time ownership, borrow checking, and automatic deterministic cleanup — delivering predictable sub-millisecond latency and a 5.3 MB median memory footprint.
             </p>
             <!-- Animated Ownership & Borrowck Visual Canvas -->
             <div class="own-stage" id="own-stage">
@@ -411,7 +411,7 @@
           <div class="forge-toolbar">
             <div class="forge-badge">
               <span class="pulse-dot"></span>
-              <span data-i18n="wasm.badge">Powered by fero_forge.wasm</span>
+              <span data-i18n="wasm.badge">Running Live in WebAssembly</span>
             </div>
             <div class="forge-modes" role="tablist">
               <button class="chip is-active" type="button" data-mode="0" data-i18n="wasm.mode.0">Magnetic Field</button>
@@ -547,7 +547,7 @@
           <div class="imui-head">
             <div class="forge-title-group">
               <span class="live-dot p3d-dot"></span>
-              <span class="forge-badge-label" data-i18n="eco.p3d.badge">LIVE 3D PHYSICS + GPU ARENA (FERO_PHYSICS3D.WASM)</span>
+              <span class="forge-badge-label" data-i18n="eco.p3d.badge">LIVE 3D PHYSICS + GPU SHOWCASE</span>
             </div>
             <button class="btn-sm btn-sm-ghost" id="p3d-source-btn" type="button" data-i18n="eco.p3d.source">Inspect 3D Physics Code</button>
           </div>
@@ -581,7 +581,7 @@
           <div class="imui-telemetry">
             <div class="tele-item">
               <span class="tele-label" data-i18n="eco.imui.stack">Wasm Stack</span>
-              <span class="tele-val tele-ok">physics 0.2 · gpu · math</span>
+              <span class="tele-val tele-ok">physics · gpu · math</span>
             </div>
             <div class="tele-item">
               <span class="tele-label" data-i18n="eco.imui.renderer">Renderer</span>
@@ -603,7 +603,7 @@
           <div class="imui-head">
             <div class="forge-title-group">
               <span class="live-dot"></span>
-              <span class="forge-badge-label" data-i18n="eco.imui.badge">LIVE IMUI 0.3 + STYLEPAINTER (FERO_IMUI.WASM)</span>
+              <span class="forge-badge-label" data-i18n="eco.imui.badge">LIVE IMUI + STYLEPAINTER SHOWCASE</span>
             </div>
             <button class="btn-sm btn-sm-ghost" id="imui-source-btn" type="button" data-i18n="eco.imui.source">Inspect StylePainter Code</button>
           </div>
@@ -741,7 +741,7 @@
                 <span class="step-time-pill" data-i18n="start.s1.pill">~5 sec</span>
               </div>
               <h3 data-i18n="start.s1.title">Install Fero</h3>
-              <p data-i18n="start.s1.desc">Single SHA-256 verified archive containing bin/fero and lib/std.</p>
+              <p data-i18n="start.s1.desc">One lightweight archive with the compiler and standard library — ready in seconds.</p>
             </div>
             <div class="step-code-box">
               <div class="step-code-bar">
@@ -923,6 +923,6 @@ fero build --target js-wasm32 -s</code></pre>
     </div>
   </div>
 
-  <script type="module" src="app.js?v=24"></script>
+  <script type="module" src="app.js?v=25"></script>
 </body>
 </html>
