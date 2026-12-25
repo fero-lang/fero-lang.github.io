@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@1,6..72,400;1,6..72,500&family=Noto+Sans+SC:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" />
-  <link rel="stylesheet" href="style.css?v=15" />
+  <link rel="stylesheet" href="style.css?v=16" />
   <script>
     (function () {
       var q = new URLSearchParams(location.search).get("theme");
@@ -249,21 +249,23 @@
             <div class="metric-label" data-i18n="phil.stat.deps.label">External Dependencies</div>
             <div class="metric-sub" data-i18n="phil.stat.deps.sub">No LLVM · No Clang · No system ld</div>
           </div>
-          <div class="metric-cell metal-card anim-card">
+          <a class="metric-cell metric-link metal-card anim-card" href="https://fero-lang.github.io/benchmark/" target="_blank" rel="noopener">
+            <span class="metric-cta" data-i18n="phil.stat.bench.cta">Benchmarks ↗</span>
             <div class="metric-val molten-text"><span data-count-to="68.9" data-count-decimals="1">68.9</span><span class="metric-unit">ms</span></div>
             <div class="metric-label" data-i18n="phil.stat.compile.label">Geomean Compile Time</div>
             <div class="metric-sub" data-i18n="phil.stat.compile.sub">4.3× faster than Rust · 7.1× faster than C++</div>
-          </div>
+          </a>
           <div class="metric-cell metal-card anim-card">
             <div class="metric-val" data-count-to="7" data-count-decimals="0">7</div>
             <div class="metric-label" data-i18n="phil.stat.targets.label">Built-in Targets</div>
             <div class="metric-sub" data-i18n="phil.stat.targets.sub">macOS · Linux · Windows · Android · Wasm</div>
           </div>
-          <div class="metric-cell metal-card anim-card">
+          <a class="metric-cell metric-link metal-card anim-card" href="https://fero-lang.github.io/benchmark/" target="_blank" rel="noopener">
+            <span class="metric-cta" data-i18n="phil.stat.bench.cta">Benchmarks ↗</span>
             <div class="metric-val"><span data-count-to="189" data-count-decimals="0">189</span><span class="metric-unit">KB</span></div>
             <div class="metric-label" data-i18n="phil.stat.size.label">Geomean Binary Size</div>
             <div class="metric-sub" data-i18n="phil.stat.size.sub">2.15× smaller than Rust · 9× smaller than Go</div>
-          </div>
+          </a>
         </div>
       </div>
     </section>
@@ -921,6 +923,6 @@ fero build --target js-wasm32 -s</code></pre>
     </div>
   </div>
 
-  <script type="module" src="app.js?v=23"></script>
+  <script type="module" src="app.js?v=24"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import { I18N } from "./i18n.js?v=11";
+import { I18N } from "./i18n.js?v=12";
 import {
   BENCH_HIGHLIGHTS,
   BENCH_SUMMARY,
