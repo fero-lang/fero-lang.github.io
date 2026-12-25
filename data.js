@@ -446,7 +446,7 @@ export const ECOSYSTEM_CRATES = [
   // Graphics & GUI
   {
     name: "imui",
-    ver: "0.3.1",
+    ver: "0.3.2",
     cat: "graphics",
     tag: "GUI",
     featured: true,

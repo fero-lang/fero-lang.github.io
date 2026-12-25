@@ -2539,7 +2539,7 @@ body {
   width: 100%;
   height: 100%;
   outline: none;
-  touch-action: none;
+  touch-action: pan-y;
 }
 
 .imui-telemetry {
@@ -3405,7 +3405,7 @@ body {
   }
   .p3d-stage {
     height: 340px;
-    touch-action: none;
+    touch-action: pan-y;
   }
   .imui-stage {
     height: 410px;

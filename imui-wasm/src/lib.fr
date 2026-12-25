@@ -1204,7 +1204,7 @@ impl ImuiDemo {
     /// Resizes the logical viewport dimensions.
     pub fn resize(&self, width: f64, height: f64) {
         let mut s = self.inner.borrow_mut();
-        s.width = (width as f32).max(360.0);
+        s.width = (width as f32).max(280.0);
         s.height = (height as f32).max(300.0);
     }
 
@@ -1267,5 +1267,11 @@ impl ImuiDemo {
     /// Returns whether a text input inside `imui` currently owns keyboard focus.
     pub fn wants_keyboard(&self) -> bool {
         self.inner.borrow().ctx.wants_keyboard()
+    }
+
+    /// Returns whether a draggable widget (floating window titlebar/resize, slider, scrollbar,
+    /// text drag selection) is actively capturing pointer drag gestures this frame.
+    pub fn wants_pointer_drag(&self) -> bool {
+        self.inner.borrow().ctx.wants_pointer_drag()
     }
 }

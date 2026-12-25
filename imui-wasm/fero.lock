@@ -66,10 +66,10 @@ sha256 = "4cdfbd663d171d0a627bfa0eb431677eaf67cad69b5f3cd390b9242ba8035ff8"
 
 [[registry]]
 name = "imui"
-req = "0.3.1"
-version = "0.3.1"
-archive = "https://github.com/fero-lang/registry/releases/download/imui-0.3.1/imui-0.3.1.zip"
-sha256 = "4daadd7beaa8ad7274671726282cc69d138fa51a8337f8d65cf64cf6366c542b"
+req = "0.3.2"
+version = "0.3.2"
+archive = "https://github.com/fero-lang/registry/releases/download/imui-0.3.2/imui-0.3.2.zip"
+sha256 = "de36718549ebe1d6d1a5d8cf2b202ed2844e7eee16f8609718613ac40493882e"
 
 [[registry]]
 name = "layout"
@@ -102,6 +102,6 @@ sha256 = "f17070c2502891d4017d5fc5791a94bdc8b7ebe3223fb201e686f7f35999fdef"
 [[registry]]
 name = "window"
 req = "0.2.2"
-version = "0.2.2"
-archive = "https://github.com/fero-lang/registry/releases/download/window-0.2.2/window-0.2.2.zip"
-sha256 = "bb06501adf017bbc3aff8ca6864c47cc02cf820f61663c21c1dd1af8a16b4646"
+version = "0.2.3"
+archive = "https://github.com/fero-lang/registry/releases/download/window-0.2.3/window-0.2.3.zip"
+sha256 = "f76be8daeb1afd55abcb1e5222c6c9c746af91c59886d996af83f091a2f36855"

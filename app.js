@@ -11,7 +11,7 @@ import {
   PHYSICS3D_SOURCE_EXCERPT,
   TARGETS,
   TOOLCHAIN_CMDS,
-} from "./data.js?v=9";
+} from "./data.js?v=10";
 import {
   initBenchRaceCanvas,
   initEcoConstellationCanvas,
@@ -1229,8 +1229,8 @@ async function initImuiWasm() {
   let ctx2d = null;
   try {
     // Download & compile in parallel with physics3d; only serialize the brief GPU canvas binding
-    const mod = await import("./wasm/fero_imui.js?v=12");
-    await mod.default("./wasm/fero_imui.wasm?v=12");
+    const mod = await import("./wasm/fero_imui.js?v=13");
+    await mod.default("./wasm/fero_imui.wasm?v=13");
 
     const rect = stage.getBoundingClientRect();
     const w = Math.max(280, Math.round(rect.width || 960));
@@ -1406,6 +1406,31 @@ async function initImuiWasm() {
   // Immediate first paint + quick second frame for layout convergence
   renderOnce(0.016);
   requestAnimationFrame(() => renderOnce(0.016));
+
+  // Smart mobile touch delegation powered by `imui::Context::wants_pointer_drag()`:
+  // Only block native page scrolling on `touchmove` when the finger actually grabbed a draggable
+  // widget (floating window titlebar/resize grip, slider, scrollbar, or text selection).
+  let touchDragCaptured = false;
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") return;
+    demo.poll_events();
+    renderOnce(0.016);
+    touchDragCaptured = Boolean(demo.wants_pointer_drag && demo.wants_pointer_drag());
+  });
+  canvas.addEventListener(
+    "touchmove",
+    (e) => {
+      if (touchDragCaptured || (demo.wants_pointer_drag && demo.wants_pointer_drag())) {
+        e.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+  const releaseTouchDrag = () => {
+    touchDragCaptured = false;
+  };
+  canvas.addEventListener("touchend", releaseTouchDrag, { passive: true });
+  canvas.addEventListener("touchcancel", releaseTouchDrag, { passive: true });
 
   new IntersectionObserver(
     (entries) => {
