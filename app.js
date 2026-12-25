@@ -19,7 +19,7 @@ import {
   initOwnershipCanvas,
   initPipelineCanvas,
   initRustStripCanvas,
-} from "./visuals.js?v=8";
+} from "./visuals.js?v=9";
 
 // ============================================================================
 // State

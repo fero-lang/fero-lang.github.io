@@ -252,7 +252,7 @@ export function initRustStripCanvas() {
   function draw(ts) {
     const dt = Math.min(0.05, (ts - prev) / 1000);
     prev = ts;
-    const { ctx, w, h } = setupHiDPI(canvas, host);
+    const { ctx, w, h } = setupHiDPI(canvas, canvas);
 
     const prevProg = progress;
     progress += (targetProgress - progress) * Math.min(1, dt * 8);
@@ -415,7 +415,7 @@ export function initPipelineCanvas() {
   ).observe(host);
 
   function draw(ts) {
-    const { ctx, w, h } = setupHiDPI(canvas, host);
+    const { ctx, w, h } = setupHiDPI(canvas, canvas);
     ctx.fillStyle = "#080a0f";
     ctx.fillRect(0, 0, w, h);
 
@@ -606,7 +606,7 @@ export function initOwnershipCanvas() {
       setStep(stepIdx + 1);
     }
     const p = Math.min(1, (ts - stepStart) / 650);
-    const { ctx, w, h } = setupHiDPI(canvas, host);
+    const { ctx, w, h } = setupHiDPI(canvas, canvas);
 
     ctx.fillStyle = "#080a0f";
     ctx.fillRect(0, 0, w, h);
@@ -823,7 +823,7 @@ export function initBenchRaceCanvas() {
     if (raceVisible && ts - raceStart > DURATION_MS + 3200) {
       restartRace();
     }
-    const { ctx, w, h } = setupHiDPI(canvas, host);
+    const { ctx, w, h } = setupHiDPI(canvas, canvas);
 
     ctx.fillStyle = "#080a0f";
     ctx.fillRect(0, 0, w, h);
@@ -1054,7 +1054,7 @@ export function initEcoConstellationCanvas() {
       return;
     }
 
-    const { ctx, w, h } = setupHiDPI(canvas, host);
+    const { ctx, w, h } = setupHiDPI(canvas, canvas);
     const t = ts * 0.001;
     const isLight = document.documentElement.getAttribute("data-theme") === "light";
 

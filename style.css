@@ -84,6 +84,7 @@
 html {
   scroll-behavior: smooth;
   font-size: 16px;
+  overflow-x: clip;
 }
 
 body {
@@ -93,7 +94,7 @@ body {
   font-family: "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+  overflow-x: clip;
   transition: background-color 0.28s ease, color 0.28s ease;
 }
 
@@ -3215,10 +3216,22 @@ body {
 /* ==========================================================================
    Responsive
    ========================================================================== */
+.hero-copy,
+.hero-stage,
+.bento-card,
+.plaque,
+.bench-panel,
+.spotlight-card,
+.step-card,
+.eco-card,
+.metal-card {
+  min-width: 0;
+}
+
 @media (max-width: 1024px) {
   .hero-grid,
   .bench-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .metrics-strip,
   .eco-grid {
@@ -3228,18 +3241,18 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .step-card.step-card-hero {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     padding: 24px 24px 22px;
   }
   .steps-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .forge-telemetry {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .pipeline-track {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .pipe-arrow {
     transform: rotate(90deg);
@@ -3247,6 +3260,9 @@ body {
 }
 
 @media (max-width: 760px) {
+  .container {
+    padding: 0 16px;
+  }
   .main-nav,
   .nav-ext {
     display: none;
@@ -3254,11 +3270,65 @@ body {
   .mobile-menu-btn {
     display: inline-flex;
   }
+  .header-inner {
+    height: 60px;
+  }
   .hero {
-    padding: 48px 0 64px;
+    padding: 36px 0 52px;
+  }
+  .hero-badge {
+    white-space: normal;
+    line-height: 1.4;
+    font-size: 0.68rem;
+    padding: 6px 12px;
+  }
+  .hero-title {
+    font-size: clamp(2.15rem, 10vw, 2.85rem);
+  }
+  .hero-sub {
+    font-size: 0.96rem;
+    margin-bottom: 22px;
+  }
+  .install-cmd-row {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .cmd-text {
+    font-size: 0.76rem;
+  }
+  .hero-ctas {
+    gap: 10px;
+  }
+  .hero-ctas .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 11px 16px;
+    font-size: 0.88rem;
+  }
+  .code-chrome {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .traffic-dots {
+    display: none;
+  }
+  .code-tab {
+    padding: 5px 9px;
+    font-size: 0.74rem;
+    white-space: nowrap;
+  }
+  .code-view {
+    padding: 14px 14px;
+    font-size: 0.76rem;
   }
   .section {
-    padding: 64px 0;
+    padding: 56px 0;
+  }
+  .section-head {
+    margin-bottom: 30px;
+  }
+  .section-title {
+    font-size: clamp(1.65rem, 7.2vw, 2.15rem);
   }
   .etymology-grid,
   .bento-grid,
@@ -3266,7 +3336,39 @@ body {
   .steps-grid,
   .eco-grid,
   .footer-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plaque,
+  .bento-card,
+  .bench-panel,
+  .spotlight-card {
+    padding: 20px 18px;
+  }
+  .metric-cell {
+    padding: 18px 18px;
+  }
+  .metric-val {
+    font-size: 2rem;
+  }
+  .forge-top,
+  .p3d-top,
+  .imui-top,
+  .p3d-toolbar,
+  .imui-toolbar {
+    padding: 14px 16px;
+    gap: 10px;
+  }
+  .forge-head-text,
+  .p3d-head-text,
+  .imui-head-text {
+    padding: 14px 16px 8px;
+  }
+  .forge-stage {
+    height: 310px;
+  }
+  .p3d-stage {
+    height: 340px;
+    touch-action: none;
   }
   .imui-stage {
     height: 410px;
@@ -3274,12 +3376,96 @@ body {
   .forge-telemetry {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .bar-row {
-    grid-template-columns: 78px 1fr 94px;
-  }
   .forge-hint {
     white-space: normal;
     text-align: center;
-    width: calc(100% - 24px);
+    font-size: 0.72rem;
+    width: calc(100% - 20px);
+    bottom: 10px;
+  }
+  .bar-row {
+    grid-template-columns: 70px minmax(0, 1fr) 86px;
+    gap: 8px;
+  }
+  .bar-lang,
+  .bar-val {
+    font-size: 0.76rem;
+  }
+  .bench-head-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .eco-constellation-head {
+    padding: 12px 14px;
+  }
+  .eco-constellation-wrap {
+    height: 200px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .eco-constellation-wrap canvas {
+    min-width: 720px;
+  }
+  .eco-constellation-legend {
+    position: static;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding: 8px 14px;
+    gap: 8px 12px;
+  }
+  .eco-toolbar {
+    padding: 12px 12px;
+  }
+  .eco-search-wrap {
+    width: 100%;
+    min-width: 0;
+  }
+  .eco-more-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .eco-registry-btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .step-card,
+  .step-card.step-card-hero {
+    padding: 18px 16px;
+  }
+  .step-code {
+    padding: 12px;
+    font-size: 0.72rem;
+  }
+  .start-strip {
+    padding: 14px 16px;
+    gap: 10px 16px;
+  }
+  .modal-card {
+    max-height: 92vh;
+  }
+  .modal-head {
+    flex-wrap: wrap;
+    padding: 14px 16px;
+    gap: 10px;
+  }
+  .modal-head-sub {
+    white-space: normal;
+  }
+  .modal-head-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .modal-bar {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .modal-foot {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 }
