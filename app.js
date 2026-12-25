@@ -1,4 +1,4 @@
-import { I18N } from "./i18n.js?v=13";
+import { I18N } from "./i18n.js?v=14";
 import {
   BENCH_HIGHLIGHTS,
   BENCH_SUMMARY,
@@ -1186,11 +1186,23 @@ function initQuickStart() {
   });
 }
 
+// Serialize only the brief global canvas handoff so Wasm downloads & compilation run in parallel
+let gpuInitQueue = Promise.resolve();
+function withGpuCanvasSlot(fn) {
+  const run = gpuInitQueue.then(fn, fn);
+  gpuInitQueue = run.catch(() => {});
+  return run;
+}
+
 async function initImuiWasm() {
   const stage = document.getElementById("imui-stage");
   let canvas = document.getElementById("imui-canvas");
   if (!stage || !canvas) return;
 
+  const loadingEl = document.getElementById("imui-loading");
+  const hideLoading = () => {
+    if (loadingEl) loadingEl.classList.add("is-hidden");
+  };
   const fallback = document.getElementById("imui-fallback");
   const engineEl = document.getElementById("imui-engine");
   const batchesEl = document.getElementById("imui-batches");
@@ -1205,7 +1217,7 @@ async function initImuiWasm() {
           title: t("eco.imui.modal.title"),
           sub: t("eco.imui.modal.sub"),
           file: "imui-wasm/src/lib.fr",
-          pills: ["WebGPU · WebGL2", "0 KB Font", "imui 0.3"],
+          pills: ["WebGPU · WebGL2", "Native Fonts", "imui"],
           code: IMUI_SOURCE_EXCERPT,
         });
       }
@@ -1216,103 +1228,106 @@ async function initImuiWasm() {
   let usingWebGpu = false;
   let ctx2d = null;
   try {
-    // 0 KB font download! Text (Latin, CJK, symbols) is rasterized on demand from browser fonts
-    // into `text::GlyphAtlas` by `canvas`, while `window::Window` handles all DOM & IME events.
+    // Download & compile in parallel with physics3d; only serialize the brief GPU canvas binding
     const mod = await import("./wasm/fero_imui.js?v=12");
     await mod.default("./wasm/fero_imui.wasm?v=12");
 
     const rect = stage.getBoundingClientRect();
-    const w = Math.max(400, Math.round(rect.width || 960));
-    const h = Math.max(360, Math.round(rect.height || 446));
+    const w = Math.max(280, Math.round(rect.width || 960));
+    const h = Math.max(320, Math.round(rect.height || 446));
     demo = new mod.ImuiDemo(w, h);
     demo.set_site_theme(document.documentElement.getAttribute("data-theme") === "light");
 
-    // 1. Prefer real GPU-accelerated WebGPU via pure-Fero `gpu` + `canvas::CanvasRenderer`
-    let fallbackReason = "no navigator.gpu";
-    if (navigator.gpu) {
-      try {
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-        if (!adapter) {
-          fallbackReason = "no WebGPU adapter";
-        } else {
-          const device = await adapter.requestDevice();
-          if (!device) {
-            fallbackReason = "no WebGPU device";
+    await withGpuCanvasSlot(async () => {
+      // 1. Prefer real GPU-accelerated WebGPU via pure-Fero `gpu` + `canvas::CanvasRenderer`
+      let fallbackReason = "no navigator.gpu";
+      if (navigator.gpu) {
+        try {
+          const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+          if (!adapter) {
+            fallbackReason = "no WebGPU adapter";
           } else {
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            canvas.width = Math.round(w * dpr);
-            canvas.height = Math.round(h * dpr);
-            globalThis.__fero_webgpu_device = device;
-            globalThis.__fero_webgpu_canvas = canvas;
-            const prefFmt = navigator.gpu.getPreferredCanvasFormat();
-            device.pushErrorScope("validation");
-            const gpuInitOk = demo.init_webgpu(prefFmt === "rgba8unorm");
-            let gpuFrameOk = false;
-            if (gpuInitOk) {
-              gpuFrameOk = demo.render_webgpu(0.016, dpr);
-            }
-            const valErr = await device.popErrorScope();
-            if (gpuInitOk && gpuFrameOk && !valErr) {
-              usingWebGpu = true;
-              engineEl.textContent = "WebGPU · CanvasRenderer ✓";
-              engineEl.classList.add("tele-ok");
+            const device = await adapter.requestDevice();
+            if (!device) {
+              fallbackReason = "no WebGPU device";
             } else {
-              fallbackReason = valErr
-                ? `WebGPU validation: ${valErr.message}`
-                : !gpuInitOk
-                ? "init_webgpu failed"
-                : "render_webgpu failed";
-              console.warn("WebGPU -> trying WebGL2:", fallbackReason);
+              const dpr = Math.min(window.devicePixelRatio || 1, 2);
+              canvas.width = Math.round(w * dpr);
+              canvas.height = Math.round(h * dpr);
+              globalThis.__fero_webgpu_device = device;
+              globalThis.__fero_webgpu_canvas = canvas;
+              const prefFmt = navigator.gpu.getPreferredCanvasFormat();
+              device.pushErrorScope("validation");
+              const gpuInitOk = demo.init_webgpu(prefFmt === "rgba8unorm");
+              let gpuFrameOk = false;
+              if (gpuInitOk) {
+                gpuFrameOk = demo.render_webgpu(0.016, dpr);
+              }
+              const valErr = await device.popErrorScope();
+              if (gpuInitOk && gpuFrameOk && !valErr) {
+                usingWebGpu = true;
+                engineEl.textContent = "WebGPU · CanvasRenderer ✓";
+                engineEl.classList.add("tele-ok");
+              } else {
+                fallbackReason = valErr
+                  ? `WebGPU validation: ${valErr.message}`
+                  : !gpuInitOk
+                  ? "init_webgpu failed"
+                  : "render_webgpu failed";
+                console.warn("WebGPU -> trying WebGL2:", fallbackReason);
+              }
             }
           }
+        } catch (e) {
+          usingWebGpu = false;
+          fallbackReason = e && e.message ? e.message : String(e);
+          console.warn("WebGPU -> trying WebGL2:", fallbackReason);
         }
-      } catch (e) {
-        usingWebGpu = false;
-        fallbackReason = e && e.message ? e.message : String(e);
-        console.warn("WebGPU -> trying WebGL2:", fallbackReason);
       }
-    }
 
-    // 2. Try GPU-accelerated WebGL2 via pure-Fero `gpu` WebGL2 backend (GLSL ES 3.00)
-    if (!usingWebGpu) {
-      try {
-        if (navigator.gpu) {
-          const fresh = canvas.cloneNode(false);
-          canvas.replaceWith(fresh);
-          canvas = fresh;
+      // 2. Try GPU-accelerated WebGL2 via pure-Fero `gpu` WebGL2 backend (GLSL ES 3.00)
+      if (!usingWebGpu) {
+        try {
+          if (navigator.gpu) {
+            const fresh = canvas.cloneNode(false);
+            canvas.replaceWith(fresh);
+            canvas = fresh;
+          }
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+          globalThis.__fero_webgl_canvas = canvas;
+          if (demo.init_webgl() && demo.render_webgpu(0.016, dpr)) {
+            usingWebGpu = true;
+            engineEl.textContent = "WebGL2 · CanvasRenderer ✓";
+            engineEl.classList.add("tele-ok");
+            engineEl.title = `Active: WebGL2 (WebGPU skipped: ${fallbackReason})`;
+          } else {
+            fallbackReason += "; WebGL2 init failed";
+          }
+        } catch (e) {
+          usingWebGpu = false;
+          fallbackReason += `; WebGL2 error: ${e && e.message ? e.message : String(e)}`;
+          console.warn("WebGL2 fallback:", fallbackReason);
         }
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
-        globalThis.__fero_webgl_canvas = canvas;
-        if (demo.init_webgl() && demo.render_webgpu(0.016, dpr)) {
-          usingWebGpu = true;
-          engineEl.textContent = "WebGL2 · CanvasRenderer ✓";
-          engineEl.classList.add("tele-ok");
-          engineEl.title = `Active: WebGL2 (WebGPU skipped: ${fallbackReason})`;
-        } else {
-          fallbackReason += "; WebGL2 init failed";
-        }
-      } catch (e) {
-        usingWebGpu = false;
-        fallbackReason += `; WebGL2 error: ${e && e.message ? e.message : String(e)}`;
-        console.warn("WebGL2 fallback:", fallbackReason);
       }
-    }
 
-    // 3. Final CPU SoftwareRenderer fallback only when neither WebGPU nor WebGL2 is available
-    if (!usingWebGpu) {
-      const fresh = canvas.cloneNode(false);
-      canvas.replaceWith(fresh);
-      canvas = fresh;
-      ctx2d = canvas.getContext("2d");
-      engineEl.textContent = "Software Fallback (CPU)";
-      engineEl.title = `GPU unavailable: ${fallbackReason}`;
-    }
+      // 3. Final CPU SoftwareRenderer fallback only when neither WebGPU nor WebGL2 is available
+      if (!usingWebGpu) {
+        const fresh = canvas.cloneNode(false);
+        canvas.replaceWith(fresh);
+        canvas = fresh;
+        ctx2d = canvas.getContext("2d");
+        engineEl.textContent = "Software Fallback (CPU)";
+        engineEl.title = `GPU unavailable: ${fallbackReason}`;
+      }
+    });
 
     // Attach pure-Fero `window::Window` to the active `<canvas>` for pointer, keyboard, cursor & IME
     demo.attach_window("imui-canvas");
+    hideLoading();
   } catch (err) {
+    hideLoading();
     engineEl.textContent = "HTTP required";
     engineEl.style.color = "#f59e0b";
     fallback.hidden = false;
@@ -1437,6 +1452,10 @@ async function initPhysics3dWasm() {
   let canvas = document.getElementById("p3d-canvas");
   if (!stage || !canvas) return;
 
+  const loadingEl = document.getElementById("p3d-loading");
+  const hideLoading = () => {
+    if (loadingEl) loadingEl.classList.add("is-hidden");
+  };
   const fallback = document.getElementById("p3d-fallback");
   const engineEl = document.getElementById("p3d-engine");
   const bodiesEl = document.getElementById("p3d-bodies");
@@ -1467,51 +1486,54 @@ async function initPhysics3dWasm() {
 
     const rect = stage.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const pw = Math.max(400, Math.round((rect.width || 960) * dpr));
-    const ph = Math.max(320, Math.round((rect.height || 460) * dpr));
+    const pw = Math.max(300, Math.round((rect.width || 960) * dpr));
+    const ph = Math.max(280, Math.round((rect.height || 460) * dpr));
     canvas.width = pw;
     canvas.height = ph;
 
-    // 1. Prefer WebGPU
-    if (navigator.gpu) {
-      try {
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-        const device = adapter ? await adapter.requestDevice() : null;
-        if (device) {
-          globalThis.__fero_webgpu_device = device;
-          globalThis.__fero_webgpu_canvas = canvas;
-          const prefFmt = navigator.gpu.getPreferredCanvasFormat();
-          device.pushErrorScope("validation");
-          const ok = demo.init_webgpu(prefFmt === "rgba8unorm", pw, ph) && demo.step_and_render(0.016, pw, ph);
-          const err = await device.popErrorScope();
-          if (ok && !err) {
-            gpuActive = true;
-            engineEl.textContent = "WebGPU · 3D PBR + IBL ✓";
-            engineEl.classList.add("tele-ok");
-          }
-        }
-      } catch {
-        gpuActive = false;
-      }
-    }
-
-    // 2. Fallback seamlessly to WebGL2
-    if (!gpuActive) {
+    await withGpuCanvasSlot(async () => {
+      // 1. Prefer WebGPU
       if (navigator.gpu) {
-        const fresh = canvas.cloneNode(false);
-        canvas.replaceWith(fresh);
-        canvas = fresh;
+        try {
+          const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+          const device = adapter ? await adapter.requestDevice() : null;
+          if (device) {
+            globalThis.__fero_webgpu_device = device;
+            globalThis.__fero_webgpu_canvas = canvas;
+            const prefFmt = navigator.gpu.getPreferredCanvasFormat();
+            device.pushErrorScope("validation");
+            const ok = demo.init_webgpu(prefFmt === "rgba8unorm", pw, ph) && demo.step_and_render(0.016, pw, ph);
+            const err = await device.popErrorScope();
+            if (ok && !err) {
+              gpuActive = true;
+              engineEl.textContent = "WebGPU · 3D PBR + IBL ✓";
+              engineEl.classList.add("tele-ok");
+            }
+          }
+        } catch {
+          gpuActive = false;
+        }
       }
-      canvas.width = pw;
-      canvas.height = ph;
-      globalThis.__fero_webgl_canvas = canvas;
-      if (demo.init_webgl(pw, ph) && demo.step_and_render(0.016, pw, ph)) {
-        gpuActive = true;
-        engineEl.textContent = "WebGL2 · 3D PBR + IBL ✓";
-        engineEl.classList.add("tele-ok");
-      }
-    }
 
+      // 2. Fallback seamlessly to WebGL2
+      if (!gpuActive) {
+        if (navigator.gpu) {
+          const fresh = canvas.cloneNode(false);
+          canvas.replaceWith(fresh);
+          canvas = fresh;
+        }
+        canvas.width = pw;
+        canvas.height = ph;
+        globalThis.__fero_webgl_canvas = canvas;
+        if (demo.init_webgl(pw, ph) && demo.step_and_render(0.016, pw, ph)) {
+          gpuActive = true;
+          engineEl.textContent = "WebGL2 · 3D PBR + IBL ✓";
+          engineEl.classList.add("tele-ok");
+        }
+      }
+    });
+
+    hideLoading();
     if (!gpuActive) {
       engineEl.textContent = "WebGL2 / WebGPU required";
       fallback.hidden = false;
@@ -1519,6 +1541,7 @@ async function initPhysics3dWasm() {
       return;
     }
   } catch (err) {
+    hideLoading();
     engineEl.textContent = "HTTP required";
     fallback.hidden = false;
     fallback.textContent = `Could not load ./wasm/fero_physics3d.wasm (${err.message}).`;
@@ -1670,7 +1693,5 @@ initQuickStart();
 initPolish();
 applyLanguage(currentLang);
 initWasmForge();
-(async () => {
-  await initPhysics3dWasm();
-  await initImuiWasm();
-})();
+initPhysics3dWasm();
+initImuiWasm();

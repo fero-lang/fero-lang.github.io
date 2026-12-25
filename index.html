@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@1,6..72,400;1,6..72,500&family=Noto+Sans+SC:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" />
-  <link rel="stylesheet" href="style.css?v=17" />
+  <link rel="stylesheet" href="style.css?v=18" />
   <script>
     (function () {
       var q = new URLSearchParams(location.search).get("theme");
@@ -572,6 +572,10 @@
 
           <div class="p3d-stage" id="p3d-stage">
             <canvas id="p3d-canvas" aria-label="Interactive Fero 3D Rigid-Body Physics Arena"></canvas>
+            <div class="wasm-loading" id="p3d-loading">
+              <span class="wasm-spinner" aria-hidden="true"></span>
+              <span class="wasm-loading-text" data-i18n="wasm.loading">Loading pure-Fero WebAssembly…</span>
+            </div>
             <div class="forge-hint p3d-hint" data-i18n="eco.p3d.hint">
               Drag to orbit 3D camera · Click anywhere to launch a molten orb · Hold Shift + Scroll to zoom
             </div>
@@ -615,6 +619,10 @@
 
           <div class="imui-stage" id="imui-stage">
             <canvas id="imui-canvas" tabindex="0" aria-label="Interactive Fero IMUI WebAssembly Demo"></canvas>
+            <div class="wasm-loading" id="imui-loading">
+              <span class="wasm-spinner" aria-hidden="true"></span>
+              <span class="wasm-loading-text" data-i18n="wasm.loading">Loading pure-Fero WebAssembly…</span>
+            </div>
             <div class="forge-fallback" id="imui-fallback" hidden></div>
           </div>
 
@@ -923,6 +931,6 @@ fero build --target js-wasm32 -s</code></pre>
     </div>
   </div>
 
-  <script type="module" src="app.js?v=27"></script>
+  <script type="module" src="app.js?v=28"></script>
 </body>
 </html>

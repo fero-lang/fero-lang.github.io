@@ -80,6 +80,7 @@ export const I18N = {
     "wasm.sub":
       "Real-time 2D magnetic iron & molten spark physics written in pure Fero, compiled via fero build --target js-wasm32 -s in 0.20s with automatic ES module and TypeScript bindings.",
     "wasm.badge": "Running Live in WebAssembly",
+    "wasm.loading": "Loading pure-Fero WebAssembly…",
     "wasm.mode.0": "Magnetic Field",
     "wasm.mode.1": "Forge Anvil",
     "wasm.mode.2": "Fe Crystal Lattice",
@@ -260,6 +261,7 @@ export const I18N = {
     "wasm.sub":
       "纯 Fero 编写的 2D 磁铁屑与熔铁火花物理引擎，通过 fero build --target js-wasm32 -s 在 0.20 秒内直接编译为 Wasm 与 TypeScript 绑定，零 GC 运行。",
     "wasm.badge": "实时运行于浏览器 WebAssembly",
+    "wasm.loading": "正在加载纯 Fero WebAssembly…",
     "wasm.mode.0": "磁场铁屑",
     "wasm.mode.1": "铁砧锻打",
     "wasm.mode.2": "Fe 铁晶格",
