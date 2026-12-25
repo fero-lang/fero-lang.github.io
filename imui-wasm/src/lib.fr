@@ -1,0 +1,1271 @@
+//! Fero IMUI Live WebAssembly Showcase.
+//!
+//! Runs the real `imui` + `layout` + `canvas` (`SoftwareRenderer`) + `font` stack
+//! in browser WebAssembly with a custom [`StylePainter`] (`FeroForgePainter`)
+//! matching the Fero website's Forged Iron & Molten Amber design system.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::js::wasm_export;
+
+use canvas::{
+    Canvas, CanvasRenderer, Color, Paint, Path, Rect, SoftwareRenderer, StrokeStyle, TextAlign,
+    TextBaseline,
+    chart::{BarItem, ChartTheme, DonutSlice, LineSeries, bar_chart, donut_chart, line_chart, radar_chart},
+};
+use gpu::{
+    Backends, CommandEncoderDescriptor, CompositeAlphaMode, Device, DeviceDescriptor, Instance,
+    LoadOp, PresentMode, Queue, RenderPassColorAttachment, RenderPassDescriptor, StoreOp, Surface,
+    SurfaceConfiguration, SurfaceTarget, TextureFormat, TextureUsages,
+};
+use imui::prelude::*;
+use math::Vec2;
+use window::{Event, Window, WindowAttributes};
+
+// ============================================================================
+// Website-Matched Themes (Forged Iron Dark & Brushed Titanium Light)
+// ============================================================================
+
+fn forged_iron_theme() -> Theme {
+    let mut t = Theme::dark();
+    t.palette.bg_panel_top = Color::rgba(0.082, 0.102, 0.145, 0.96);
+    t.palette.bg_panel_bottom = Color::rgba(0.047, 0.059, 0.086, 0.98);
+    t.palette.bg_window = Color::rgba(0.071, 0.086, 0.122, 0.98);
+    t.palette.bg_titlebar = Color::rgba(0.102, 0.125, 0.176, 0.98);
+    t.palette.bg_input = Color::rgba(0.035, 0.043, 0.063, 0.96);
+    t.palette.bg_widget = Color::rgba(0.125, 0.149, 0.204, 0.92);
+    t.palette.bg_widget_hover = Color::rgba(0.173, 0.208, 0.282, 0.96);
+    t.palette.bg_widget_active = Color::rgba(0.106, 0.129, 0.180, 0.98);
+    t.palette.accent = Color::hex(0xF59E0B);
+    t.palette.accent_hover = Color::hex(0xFBBF24);
+    t.palette.accent_active = Color::hex(0xD97706);
+    t.palette.border = Color::rgba(0.580, 0.639, 0.722, 0.20);
+    t.palette.border_focus = Color::hex(0xF59E0B);
+    t.palette.text = Color::hex(0xEEF1F6);
+    t.palette.text_muted = Color::hex(0x8893A8);
+    t.palette.text_on_accent = Color::hex(0x0A0C10);
+    t.palette.shadow = Color::rgba(0.0, 0.0, 0.0, 0.55);
+    t.metrics.corner_radius = 10.0;
+    t.metrics.panel_radius = 14.0;
+    t.metrics.border_width = 1.0;
+    t.metrics.shadow_blur = 0.0;
+    t.metrics.font_size = 12.5;
+    t.metrics.heading_size = 14.0;
+    t.metrics.titlebar_height = 34.0;
+    t.metrics.row_height = 28.0;
+    t.metrics.item_spacing = 8.0;
+    t
+}
+
+fn titanium_light_theme() -> Theme {
+    let mut t = Theme::light();
+    t.palette.bg_panel_top = Color::rgba(1.0, 1.0, 1.0, 0.98);
+    t.palette.bg_panel_bottom = Color::rgba(0.955, 0.965, 0.982, 0.98);
+    t.palette.bg_window = Color::rgba(0.992, 0.995, 1.0, 0.99);
+    t.palette.bg_titlebar = Color::rgba(0.941, 0.953, 0.973, 0.99);
+    t.palette.bg_input = Color::rgba(0.925, 0.941, 0.965, 0.98);
+    t.palette.bg_widget = Color::rgba(0.910, 0.929, 0.957, 0.96);
+    t.palette.bg_widget_hover = Color::rgba(0.859, 0.886, 0.929, 0.98);
+    t.palette.bg_widget_active = Color::rgba(0.812, 0.847, 0.902, 0.98);
+    t.palette.accent = Color::hex(0xC96A05);
+    t.palette.accent_hover = Color::hex(0xE07E0B);
+    t.palette.accent_active = Color::hex(0xA65404);
+    t.palette.border = Color::rgba(0.059, 0.090, 0.165, 0.14);
+    t.palette.border_focus = Color::hex(0xD97706);
+    t.palette.text = Color::hex(0x0D111A);
+    t.palette.text_muted = Color::hex(0x5B657A);
+    t.palette.text_on_accent = Color::WHITE;
+    t.palette.shadow = Color::rgba(0.059, 0.090, 0.165, 0.14);
+    t.metrics.corner_radius = 10.0;
+    t.metrics.panel_radius = 14.0;
+    t.metrics.border_width = 1.0;
+    t.metrics.shadow_blur = 0.0;
+    t.metrics.font_size = 12.5;
+    t.metrics.heading_size = 14.0;
+    t.metrics.titlebar_height = 34.0;
+    t.metrics.row_height = 28.0;
+    t.metrics.item_spacing = 8.0;
+    t
+}
+
+fn minimal_dark_theme() -> Theme {
+    let mut t = Theme::dark();
+    t.metrics.font_size = 12.5;
+    t.metrics.heading_size = 14.0;
+    t.metrics.titlebar_height = 34.0;
+    t.metrics.row_height = 28.0;
+    t.metrics.item_spacing = 8.0;
+    t
+}
+
+// ============================================================================
+// Custom StylePainter: FeroForgePainter (matches fero-lang.github.io!)
+// ============================================================================
+
+struct FeroForgePainter {
+    rim_glow: bool,
+    is_light: bool,
+}
+
+impl StylePainter for FeroForgePainter {
+    fn paint_panel(&self, canvas: &mut Canvas, rect: Rect, theme: &Theme, title: Option<&str>) {
+        let p = &theme.palette;
+        let m = &theme.metrics;
+        let r = m.panel_radius;
+
+        if m.shadow_blur > 0.5 && p.shadow.a > 0.005 {
+            canvas.draw_shadow(
+                Rect::new(rect.x, rect.y + 5.0, rect.width, rect.height),
+                r,
+                m.shadow_blur,
+                p.shadow,
+            );
+        }
+
+        // Brushed forged-iron / titanium metallic vertical gradient
+        canvas.fill_round_rect(
+            rect,
+            r,
+            Paint::linear_gradient(
+                rect.x,
+                rect.y,
+                rect.right(),
+                rect.bottom(),
+                p.bg_panel_top,
+                p.bg_panel_bottom,
+            ),
+        );
+
+        // Molten amber specular rim highlight along the top edge
+        if self.rim_glow {
+            canvas.save();
+            canvas.clip_rect(Rect::new(rect.x, rect.y, rect.width, 2.5));
+            canvas.fill_round_rect(
+                rect,
+                r,
+                Paint::linear_gradient(
+                    rect.x,
+                    rect.y,
+                    rect.right(),
+                    rect.y,
+                    p.accent_active.with_alpha(0.35),
+                    Color::hex(0xFDE68A).with_alpha(if self.is_light { 0.85 } else { 0.95 }),
+                ),
+            );
+            canvas.restore();
+        }
+
+        // Metallic frame border
+        canvas.stroke_round_rect(rect, r, Paint::Solid(p.border), m.border_width);
+
+        // Subtle machined corner brackets in amber (signature forge motif)
+        let tick = 10.0f32;
+        let tc = p.accent.with_alpha(if self.is_light { 0.45 } else { 0.55 });
+        let mut br = Path::new();
+        // Top-left corner bracket
+        br.move_to(rect.x + 1.0, rect.y + r + tick);
+        br.line_to(rect.x + 1.0, rect.y + r);
+        // Bottom-right corner bracket
+        br.move_to(rect.right() - 1.0, rect.bottom() - r - tick);
+        br.line_to(rect.right() - 1.0, rect.bottom() - r);
+        canvas.stroke_path(&br, Paint::Solid(tc), &StrokeStyle::round(1.6));
+
+        if let Some(t) = title {
+            let bar_h = m.titlebar_height;
+            // Pulsing molten amber core pip
+            canvas.fill_circle(
+                rect.x + 17.0,
+                rect.y + bar_h * 0.5,
+                6.0,
+                Paint::Solid(p.accent.with_alpha(0.22)),
+            );
+            canvas.fill_circle(
+                rect.x + 17.0,
+                rect.y + bar_h * 0.5,
+                3.0,
+                Paint::Solid(p.accent_hover),
+            );
+
+            canvas.save();
+            canvas.set_font_id(m.font_id);
+            canvas.set_text_align(TextAlign::Left);
+            canvas.set_text_baseline(TextBaseline::Middle);
+            canvas.draw_text(
+                t,
+                rect.x + 29.0,
+                rect.y + bar_h * 0.5,
+                m.heading_size - 0.5,
+                p.text,
+            );
+            canvas.restore();
+
+            canvas.draw_line(
+                rect.x + 12.0,
+                rect.y + bar_h,
+                rect.right() - 12.0,
+                rect.y + bar_h,
+                p.border,
+                1.0,
+            );
+        }
+    }
+
+    fn paint_button(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        label: &str,
+        kind: ButtonKind,
+        state: WidgetState,
+        theme: &Theme,
+    ) {
+        let p = &theme.palette;
+        let m = &theme.metrics;
+        let rad = m.corner_radius;
+
+        match kind {
+            ButtonKind::Primary => {
+                // Molten amber brushed-gold button matching website `.btn-primary`
+                let top = Color::hex(0xFDE68A).lerp(p.accent_hover, 0.35 - state.hover_t * 0.20);
+                let bot = p.accent.lerp(p.accent_active, 0.35 + state.active_t * 0.35);
+                if self.rim_glow && state.hover_t > 0.05 {
+                    canvas.draw_shadow(rect, rad, 10.0, p.accent.with_alpha(0.32 * state.hover_t));
+                }
+                canvas.fill_round_rect(
+                    rect,
+                    rad,
+                    Paint::linear_gradient(rect.x, rect.y, rect.right(), rect.bottom(), top, bot),
+                );
+                canvas.stroke_round_rect(
+                    rect.inset(0.5),
+                    rad,
+                    Paint::Solid(Color::hex(0xFEF3C7).with_alpha(0.45)),
+                    0.9,
+                );
+                canvas.save();
+                canvas.set_font_id(m.font_id);
+                canvas.set_text_align(TextAlign::Center);
+                canvas.set_text_baseline(TextBaseline::Middle);
+                canvas.draw_text(label, rect.center().x, rect.center().y, m.font_size, Color::hex(0x0A0C10));
+                canvas.restore();
+            }
+            _ => {
+                let base = p.bg_widget.lerp(p.bg_widget_hover, state.hover_t);
+                let bg = base.lerp(p.bg_widget_active, state.active_t);
+                canvas.fill_round_rect(
+                    rect,
+                    rad,
+                    Paint::linear_gradient(
+                        rect.x,
+                        rect.y,
+                        rect.x,
+                        rect.bottom(),
+                        bg.lerp(Color::WHITE, if self.is_light { 0.0 } else { 0.04 }),
+                        bg,
+                    ),
+                );
+                let bcol = if state.hovered || state.focused {
+                    p.accent.with_alpha(0.75)
+                } else {
+                    p.border
+                };
+                canvas.stroke_round_rect(rect, rad, Paint::Solid(bcol), 1.0);
+                canvas.save();
+                canvas.set_font_id(m.font_id);
+                canvas.set_text_align(TextAlign::Center);
+                canvas.set_text_baseline(TextBaseline::Middle);
+                canvas.draw_text(label, rect.center().x, rect.center().y, m.font_size, p.text);
+                canvas.restore();
+            }
+        }
+    }
+
+    fn paint_slider(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        frac: f32,
+        label_val: (&str, &str),
+        state: WidgetState,
+        theme: &Theme,
+    ) {
+        let p = &theme.palette;
+        let m = &theme.metrics;
+        let (label, val_txt) = label_val;
+        let f = frac.clamp(0.0, 1.0);
+
+        // Top label & molten amber numeric readout
+        let top_y = rect.y + 8.0;
+        canvas.save();
+        canvas.set_font_id(m.font_id);
+        canvas.set_text_baseline(TextBaseline::Middle);
+        canvas.set_text_align(TextAlign::Left);
+        canvas.draw_text(label, rect.x, top_y, m.font_size - 0.5, p.text);
+        canvas.set_text_align(TextAlign::Right);
+        canvas.draw_text(val_txt, rect.right(), top_y, m.font_size - 0.5, p.accent_hover);
+        canvas.restore();
+
+        // Recessed forged rail
+        let inset = 8.0f32;
+        let track_h = 6.0f32;
+        let track_y = rect.bottom() - 9.0;
+        let track = Rect::new(
+            rect.x + inset,
+            track_y - track_h * 0.5,
+            (rect.width - inset * 2.0).max(8.0),
+            track_h,
+        );
+        canvas.fill_round_rect(track, track_h * 0.5, Paint::Solid(p.bg_input));
+        canvas.stroke_round_rect(track, track_h * 0.5, Paint::Solid(p.border), 0.9);
+
+        // Incandescent molten fill bar
+        let fw = (track.width * f).max(track_h);
+        if f > 0.002 {
+            canvas.fill_round_rect(
+                Rect::new(track.x, track.y, fw, track_h),
+                track_h * 0.5,
+                Paint::linear_gradient(
+                    track.x,
+                    track.y,
+                    track.right(),
+                    track.y,
+                    p.accent_active,
+                    Color::hex(0xFDE68A),
+                ),
+            );
+        }
+
+        // Forged iron + molten amber halo thumb
+        let tx = track.x + track.width * f;
+        let r = 6.8 + state.hover_t * 1.1 + state.active_t * 0.6;
+        if state.hovered || state.active {
+            canvas.fill_circle(tx, track_y, r + 4.0, Paint::Solid(p.accent.with_alpha(0.24)));
+        }
+        canvas.fill_circle(
+            tx,
+            track_y,
+            r,
+            Paint::Solid(if self.is_light { Color::WHITE } else { Color::hex(0x111520) }),
+        );
+        canvas.stroke_circle(tx, track_y, r, Paint::Solid(p.accent_hover), 2.0);
+        canvas.fill_circle(tx, track_y, 2.2, Paint::Solid(Color::hex(0xFDE68A)));
+    }
+
+    fn paint_tab(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        label: &str,
+        selected: bool,
+        state: WidgetState,
+        theme: &Theme,
+    ) {
+        let p = &theme.palette;
+        let m = &theme.metrics;
+        let rad = 7.5f32;
+        if selected {
+            canvas.fill_round_rect(
+                rect,
+                rad,
+                Paint::linear_gradient(
+                    rect.x,
+                    rect.y,
+                    rect.x,
+                    rect.bottom(),
+                    p.accent.with_alpha(if self.is_light { 0.16 } else { 0.22 }),
+                    p.accent_active.with_alpha(if self.is_light { 0.08 } else { 0.10 }),
+                ),
+            );
+            canvas.stroke_round_rect(
+                rect,
+                rad,
+                Paint::Solid(p.accent.with_alpha(0.62)),
+                1.0,
+            );
+        } else if state.hover_t > 0.01 {
+            canvas.fill_round_rect(
+                rect,
+                rad,
+                Paint::Solid(p.bg_widget.mul_alpha(state.hover_t * 0.55)),
+            );
+        }
+        canvas.save();
+        canvas.set_font_id(m.font_id);
+        canvas.set_text_align(TextAlign::Center);
+        canvas.set_text_baseline(TextBaseline::Middle);
+        let col = if selected {
+            p.accent_hover
+        } else {
+            p.text_muted.lerp(p.text, state.hover_t)
+        };
+        canvas.draw_text(label, rect.center().x, rect.center().y, m.font_size - 0.5, col);
+        canvas.restore();
+    }
+
+    fn paint_progress(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        frac: f32,
+        label: &str,
+        theme: &Theme,
+    ) {
+        let p = &theme.palette;
+        let m = &theme.metrics;
+        let f = frac.clamp(0.0, 1.0);
+        let rad = rect.height * 0.5;
+        canvas.fill_round_rect(rect, rad, Paint::Solid(p.bg_input));
+        let fw = rect.width * f;
+        if fw > 2.0 {
+            canvas.fill_round_rect(
+                Rect::new(rect.x, rect.y, fw, rect.height),
+                rad,
+                Paint::linear_gradient(
+                    rect.x,
+                    rect.y,
+                    rect.right(),
+                    rect.y,
+                    p.accent_active,
+                    Color::hex(0xFDE68A),
+                ),
+            );
+        }
+        canvas.stroke_round_rect(rect, rad, Paint::Solid(p.border), 1.0);
+        if !label.is_empty() {
+            let fg = if f >= 0.48 { Color::hex(0x0A0C10) } else { p.text };
+            canvas.save();
+            canvas.set_font_id(m.font_id);
+            canvas.set_text_align(TextAlign::Center);
+            canvas.set_text_baseline(TextBaseline::Middle);
+            canvas.draw_text(label, rect.center().x, rect.center().y, m.font_size - 1.0, fg);
+            canvas.restore();
+        }
+    }
+
+    fn paint_window(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        title: &str,
+        collapsed: bool,
+        focused: bool,
+        theme: &Theme,
+    ) {
+        let p = &theme.palette;
+        let m = &theme.metrics;
+        let r = m.panel_radius;
+        canvas.fill_round_rect(
+            Rect::new(rect.x + 3.0, rect.y + 6.0, rect.width, rect.height),
+            r,
+            Paint::Solid(p.shadow),
+        );
+        canvas.fill_round_rect(
+            rect,
+            r,
+            Paint::linear_gradient(rect.x, rect.y, rect.x, rect.bottom(), p.bg_titlebar, p.bg_window),
+        );
+        let tb_h = m.titlebar_height.min(rect.height);
+        if !collapsed {
+            canvas.draw_line(
+                rect.x + 10.0,
+                rect.y + tb_h,
+                rect.right() - 10.0,
+                rect.y + tb_h,
+                p.border,
+                1.0,
+            );
+        }
+        // Collapse chevron
+        let cx = rect.x + 15.0;
+        let cy = rect.y + tb_h * 0.5;
+        let mut chev = Path::new();
+        if collapsed {
+            chev.move_to(cx - 2.5, cy - 4.0);
+            chev.line_to(cx + 3.0, cy);
+            chev.line_to(cx - 2.5, cy + 4.0);
+        } else {
+            chev.move_to(cx - 4.0, cy - 2.0);
+            chev.line_to(cx, cy + 2.5);
+            chev.line_to(cx + 4.0, cy - 2.0);
+        }
+        canvas.stroke_path(&chev, Paint::Solid(p.accent_hover), &StrokeStyle::round(1.6));
+
+        canvas.save();
+        canvas.set_font_id(m.font_id);
+        canvas.set_text_align(TextAlign::Left);
+        canvas.set_text_baseline(TextBaseline::Middle);
+        canvas.draw_text(title, rect.x + 26.0, cy, m.font_size + 0.5, p.text);
+        canvas.restore();
+
+        let bcol = if focused { p.accent.with_alpha(0.75) } else { p.border };
+        canvas.stroke_round_rect(rect, r, Paint::Solid(bcol), 1.2);
+    }
+}
+
+// ============================================================================
+// Demo Application State & Wasm Export Wrapper
+// ============================================================================
+
+struct WebGpuBackend {
+    device: Device,
+    queue: Queue,
+    surface: Surface,
+    format: TextureFormat,
+    renderer: CanvasRenderer,
+    cfg_w: u32,
+    cfg_h: u32,
+}
+
+struct ImuiState {
+    ctx: Context,
+    win: Option<Window>,
+    renderer: SoftwareRenderer,
+    webgpu: Option<WebGpuBackend>,
+    width: f32,
+    height: f32,
+    fb_w: u32,
+    fb_h: u32,
+    last_batches: u32,
+    time: f32,
+
+    // Interactive widget state
+    style_tab: usize,      // 0 = Forged Iron, 1 = Titanium Light, 2 = Minimal Dark
+    chart_tab: usize,      // 0 = Wave (Line), 1 = Bars, 2 = Donut, 3 = Radar
+    applied_style: usize,
+    applied_rim: bool,
+    furnace_temp: f32,     // 600..1600 C
+    alloy_purity: f32,     // 50..100 %
+    smooth_temp: f32,
+    smooth_purity: f32,
+    rim_glow: bool,
+    live_wave: bool,
+    ingot_tag: String,
+    target_idx: usize,
+    show_inspector: bool,
+    opt_strip: bool,
+    opt_panic_abort: bool,
+    opt_cache: bool,
+    forge_count: u32,
+    quench_flash: f32,
+    wave_phase: f32,
+}
+
+impl ImuiState {
+    fn new(w: f32, h: f32) -> ImuiState {
+        let mut s = ImuiState {
+            ctx: Context::with_theme(forged_iron_theme()),
+            win: None,
+            renderer: SoftwareRenderer::new(),
+            webgpu: None,
+            width: w.max(360.0),
+            height: h.max(300.0),
+            fb_w: 1,
+            fb_h: 1,
+            last_batches: 0,
+            time: 0.0,
+            style_tab: 0,
+            chart_tab: 0,
+            applied_style: 99,
+            applied_rim: true,
+            furnace_temp: 1240.0,
+            alloy_purity: 96.4,
+            smooth_temp: 1240.0,
+            smooth_purity: 96.4,
+            rim_glow: true,
+            live_wave: true,
+            ingot_tag: "精铁 Fe-26".to_string(),
+            target_idx: 0,
+            show_inspector: false,
+            opt_strip: true,
+            opt_panic_abort: true,
+            opt_cache: true,
+            forge_count: 3,
+            quench_flash: 0.0,
+            wave_phase: 0.0,
+        };
+        s.sync_painter();
+        s
+    }
+
+    fn sync_painter(&mut self) {
+        if self.applied_style == self.style_tab && self.applied_rim == self.rim_glow {
+            return;
+        }
+        self.applied_style = self.style_tab;
+        self.applied_rim = self.rim_glow;
+        match self.style_tab {
+            0 => {
+                self.ctx.set_theme(forged_iron_theme());
+                self.ctx.set_painter(FeroForgePainter {
+                    rim_glow: self.rim_glow,
+                    is_light: false,
+                });
+            }
+            1 => {
+                self.ctx.set_theme(titanium_light_theme());
+                self.ctx.set_painter(FeroForgePainter {
+                    rim_glow: self.rim_glow,
+                    is_light: true,
+                });
+            }
+            _ => {
+                self.ctx.set_theme(minimal_dark_theme());
+                self.ctx.set_painter(DefaultPainter);
+            }
+        }
+    }
+
+    fn attach_window(&mut self, canvas_id: &str) -> bool {
+        let attrs = WindowAttributes::default()
+            .with_canvas_id(canvas_id)
+            .with_inner_size(self.width.round() as u32, self.height.round() as u32);
+        match Window::new(attrs) {
+            Ok(w) => {
+                self.win = Some(w);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn drain_window_events(&mut self) -> bool {
+        let Some(ref mut win) = self.win else {
+            return false;
+        };
+        let events = win.poll_events();
+        let mut had_input = false;
+        for ev in events.iter() {
+            match *ev {
+                Event::RedrawRequested => {}
+                _ => {
+                    had_input = true;
+                }
+            }
+            self.ctx.handle_window_event(win, ev);
+        }
+        had_input
+    }
+
+    fn init_gpu_backend(&mut self, backends: Backends, format: TextureFormat) -> bool {
+        let instance = Instance::new(backends);
+        let adapters = instance.enumerate_adapters();
+        let Some(adapter) = adapters.into_iter().next() else {
+            return false;
+        };
+        let Ok((device, queue)) = adapter.request_device(&DeviceDescriptor::default()) else {
+            return false;
+        };
+        let Ok(mut surface) = instance.create_surface(SurfaceTarget::WebCanvas(0)) else {
+            return false;
+        };
+        let pw = (self.width.round() as u32).max(1);
+        let ph = (self.height.round() as u32).max(1);
+        let cfg = SurfaceConfiguration {
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: pw,
+            height: ph,
+            present_mode: PresentMode::Fifo,
+            alpha_mode: CompositeAlphaMode::Opaque,
+        };
+        if surface.configure(&device, &cfg).is_err() {
+            return false;
+        }
+        let Ok(renderer) = CanvasRenderer::new(&device, format) else {
+            return false;
+        };
+        self.webgpu = Some(WebGpuBackend {
+            device,
+            queue,
+            surface,
+            format,
+            renderer,
+            cfg_w: pw,
+            cfg_h: ph,
+        });
+        true
+    }
+
+    fn init_webgpu(&mut self, prefer_rgba: bool) -> bool {
+        let format = if prefer_rgba {
+            TextureFormat::Rgba8Unorm
+        } else {
+            TextureFormat::Bgra8Unorm
+        };
+        self.init_gpu_backend(Backends::BROWSER_WEBGPU, format)
+    }
+
+    fn init_webgl(&mut self) -> bool {
+        self.init_gpu_backend(Backends::BROWSER_WEBGL, TextureFormat::Rgba8Unorm)
+    }
+
+    fn run_ui_frame(&mut self, dt: f32, use_gpu_fonts: bool) -> (Color, bool) {
+        let clamped_dt = dt.clamp(0.001, 0.05);
+        self.time += clamped_dt;
+        if self.live_wave {
+            self.wave_phase += clamped_dt * 1.65;
+        }
+        if self.quench_flash > 0.0 {
+            self.quench_flash = (self.quench_flash - clamped_dt * 1.4).max(0.0);
+        }
+        let damp = 1.0 - (-10.0 * clamped_dt).exp();
+        self.smooth_temp += (self.furnace_temp - self.smooth_temp) * damp;
+        self.smooth_purity += (self.alloy_purity - self.smooth_purity) * damp;
+
+        self.sync_painter();
+
+        let w = self.width;
+        let h = self.height;
+        let is_light = self.style_tab == 1;
+        let bg_clear = if is_light {
+            Color::hex(0xEDF1F7)
+        } else {
+            Color::hex(0x07090D)
+        };
+
+        let mut style_tab = self.style_tab;
+        let mut chart_tab = self.chart_tab;
+        let mut furnace_temp = self.furnace_temp;
+        let mut alloy_purity = self.alloy_purity;
+        let mut rim_glow = self.rim_glow;
+        let mut live_wave = self.live_wave;
+        let mut ingot_tag = self.ingot_tag.clone();
+        let mut target_idx = self.target_idx;
+        let mut show_inspector = self.show_inspector;
+        let mut opt_strip = self.opt_strip;
+        let mut opt_panic_abort = self.opt_panic_abort;
+        let mut opt_cache = self.opt_cache;
+        let mut forged_clicked = false;
+
+        let forge_count = self.forge_count;
+        let quench_flash = self.quench_flash;
+        let smooth_temp = self.smooth_temp;
+        let smooth_purity = self.smooth_purity;
+        let phase = self.wave_phase;
+        let cur_time = self.time;
+
+        let targets = ["macos-arm64", "linux-x64", "windows-x64", "js-wasm32"];
+        let style_labels = ["Forged Iron", "Titanium Light", "Minimal"];
+        let chart_labels = ["Wave", "Bars", "Donut", "Radar"];
+
+        let pad = 14.0f32;
+        let gap = 14.0f32;
+        let left_w = ((w - pad * 2.0 - gap) * 0.49).max(260.0);
+        let right_x = pad + left_w + gap;
+        let right_w = (w - right_x - pad).max(220.0);
+        let panel_h = (h - pad * 2.0).max(260.0);
+
+        let webgpu_ref = &self.webgpu;
+        let soft_ref = &self.renderer;
+        let canvas = self.ctx.run_with_measurer(
+            w,
+            h,
+            clamped_dt,
+            |txt, sz, fid| match (use_gpu_fonts, webgpu_ref) {
+                (true, Some(g)) => g.renderer.measure_text(txt, sz, fid).x,
+                _ => soft_ref.measure_text(txt, sz, fid).x,
+            },
+            |ui| {
+                // LEFT PANEL: StylePainter & Interactive Controls
+                ui.panel(
+                    "forge_ctrl",
+                    Rect::new(pad, pad, left_w, panel_h),
+                    Some("FORGE CONTROL · StylePainter"),
+                    |ui| {
+                        ui.tabs("style_tabs", &style_labels, &mut style_tab);
+
+                        ui.slider("Furnace Temp (C)", &mut furnace_temp, 600.0, 1600.0);
+                        ui.slider("Alloy Purity (%)", &mut alloy_purity, 50.0, 100.0);
+
+                        ui.row_spaced(12.0, |ui| {
+                            ui.toggle("Molten Rim", &mut rim_glow);
+                            ui.toggle("Live Pulse", &mut live_wave);
+                        });
+
+                        ui.label("Ingot Tag (click & type)");
+                        ui.text_input("ingot_tag", "Enter alloy tag...", &mut ingot_tag);
+
+                        ui.row_spaced(8.0, |ui| {
+                            ui.label("Target");
+                            ui.grow(1.0, |ui| {
+                                ui.combo_box("target_combo", &targets, &mut target_idx);
+                            });
+                        });
+
+                        ui.separator();
+
+                        ui.row_spaced(8.0, |ui| {
+                            if ui.primary_button("Forge Ingot").clicked {
+                                forged_clicked = true;
+                            }
+                            let win_lbl = if show_inspector {
+                                "Hide Window"
+                            } else {
+                                "Float Window"
+                            };
+                            if ui.button(win_lbl).clicked {
+                                show_inspector = !show_inspector;
+                            }
+                        });
+                    },
+                );
+
+                // RIGHT PANEL: Live Telemetry Chart + Custom Forged Emblem
+                ui.panel(
+                    "forge_tele",
+                    Rect::new(right_x, pad, right_w, panel_h),
+                    Some("LIVE TELEMETRY · canvas::chart"),
+                    |ui| {
+                        ui.tabs("chart_tabs", &chart_labels, &mut chart_tab);
+
+                        // Real `canvas::chart` (Line / Bar / Donut / Radar) at silky 60fps!
+                        let chart_w = (right_w - 28.0).max(160.0);
+                        let chart_h = (panel_h * 0.43).clamp(132.0, 184.0);
+                        let active_chart = chart_tab;
+                        ui.custom("thermal_chart", chart_w, chart_h, |c, r, _resp| {
+                            let bg = if is_light {
+                                Color::rgba(0.92, 0.94, 0.97, 0.92)
+                            } else {
+                                Color::rgba(0.03, 0.04, 0.06, 0.92)
+                            };
+                            c.fill_round_rect(r, 10.0, Paint::Solid(bg));
+                            c.stroke_round_rect(
+                                r,
+                                10.0,
+                                Paint::Solid(Color::rgba(0.96, 0.62, 0.04, 0.25 + quench_flash * 0.65)),
+                                1.0,
+                            );
+                            let ct = ChartTheme {
+                                grid_color: if is_light {
+                                    Color::rgba(0.1, 0.14, 0.22, 0.10)
+                                } else {
+                                    Color::rgba(1.0, 1.0, 1.0, 0.07)
+                                },
+                                axis_color: if is_light {
+                                    Color::rgba(0.1, 0.14, 0.22, 0.24)
+                                } else {
+                                    Color::rgba(1.0, 1.0, 1.0, 0.18)
+                                },
+                                label_color: if is_light {
+                                    Color::hex(0x334155)
+                                } else {
+                                    Color::hex(0xA6B1C4)
+                                },
+                                label_size: 10.5,
+                                grid_lines: 3,
+                                y_range: Some((0.0, 105.0)),
+                            };
+                            let heat_n = ((smooth_temp - 600.0) / 1000.0).clamp(0.0, 1.0);
+                            let pur_n = ((smooth_purity - 50.0) / 50.0).clamp(0.0, 1.0);
+                            let inner = r.inset(6.0);
+
+                            match active_chart {
+                                0 => {
+                                    // Smooth 48-sample continuous flowing oscilloscope waveforms
+                                    let n = 48usize;
+                                    let mut wave_a = Vec::with_capacity(n);
+                                    let mut wave_b = Vec::with_capacity(n);
+                                    let mut wave_c = Vec::with_capacity(n);
+                                    for i in 0..n {
+                                        let u = (i as f32) / ((n - 1) as f32);
+                                        let x = u * 6.8 - phase;
+                                        let quench_ring = quench_flash
+                                            * 14.0
+                                            * ((u * 12.0 - phase * 4.5).sin())
+                                            * (1.0 - (u - 0.5).abs() * 1.4).max(0.0);
+                                        let a = (28.0
+                                            + heat_n * 46.0
+                                            + x.sin() * 11.5
+                                            + (x * 2.3 + 0.8).cos() * 4.5
+                                            + quench_ring)
+                                            .clamp(6.0, 102.0);
+                                        let b = (48.0
+                                            + pur_n * 38.0
+                                            + (x * 0.85 + 1.4).sin() * 6.5
+                                            + (x * 1.7).cos() * 2.8)
+                                            .clamp(10.0, 102.0);
+                                        let d = (18.0
+                                            + heat_n * 24.0
+                                            + (x * 1.35 + 2.9).sin() * 8.5
+                                            + (x * 0.5).cos() * 5.0)
+                                            .clamp(4.0, 96.0);
+                                        wave_a.push(a);
+                                        wave_b.push(b);
+                                        wave_c.push(d);
+                                    }
+                                    let s1 = LineSeries::new("Thermal", &wave_a, Color::hex(0xF59E0B));
+                                    let s2 = LineSeries::new("Purity", &wave_b, Color::hex(0x10B981));
+                                    let s3 = LineSeries::new("Flux", &wave_c, Color::hex(0x38BDF8));
+                                    line_chart(c, inner, &[s1, s2, s3], &ct);
+                                }
+                                1 => {
+                                    // Smoothly breathing gradient bar chart
+                                    let b0 = (62.0 + pur_n * 32.0 + (phase * 1.2).sin() * 4.0 + quench_flash * 10.0).clamp(15.0, 100.0);
+                                    let b1 = (38.0 + heat_n * 48.0 + (phase * 1.5 + 1.1).sin() * 6.5).clamp(15.0, 100.0);
+                                    let b2 = (44.0 + (1.0 - heat_n * 0.3) * 32.0 + (phase * 1.1 + 2.2).sin() * 5.5).clamp(15.0, 100.0);
+                                    let b3 = (30.0 + heat_n * 36.0 + pur_n * 18.0 + (phase * 1.7 + 3.4).sin() * 6.0).clamp(15.0, 100.0);
+                                    let b4 = (24.0 + (1.0 - pur_n) * 44.0 + (phase * 1.4 + 4.5).sin() * 5.0 + quench_flash * 14.0).clamp(12.0, 100.0);
+                                    let bars = [
+                                        BarItem { label: "Fe", value: b0, color: Color::hex(0xF59E0B) },
+                                        BarItem { label: "Cr", value: b1, color: Color::hex(0xFB923C) },
+                                        BarItem { label: "Ni", value: b2, color: Color::hex(0x10B981) },
+                                        BarItem { label: "Ti", value: b3, color: Color::hex(0x38BDF8) },
+                                        BarItem { label: "C", value: b4, color: Color::hex(0xA78BFA) },
+                                    ];
+                                    bar_chart(c, inner, &bars, &ct);
+                                }
+                                2 => {
+                                    // Smoothly animated alloy composition donut chart
+                                    let fe = (48.0 + pur_n * 24.0 + (phase * 0.9).sin() * 3.0).max(12.0);
+                                    let cr = (16.0 + heat_n * 16.0 + (phase * 1.3 + 1.0).cos() * 2.8).max(6.0);
+                                    let ni = (14.0 + (phase * 1.1 + 2.1).sin() * 2.5 + quench_flash * 8.0).max(5.0);
+                                    let ti = (10.0 + (1.0 - pur_n) * 14.0 + (phase * 1.5 + 3.3).cos() * 2.0).max(4.0);
+                                    let slices = [
+                                        DonutSlice { label: "Iron", value: fe, color: Color::hex(0xF59E0B) },
+                                        DonutSlice { label: "Amber", value: cr, color: Color::hex(0xFB923C) },
+                                        DonutSlice { label: "Nickel", value: ni, color: Color::hex(0x10B981) },
+                                        DonutSlice { label: "Titan", value: ti, color: Color::hex(0x38BDF8) },
+                                    ];
+                                    donut_chart(c, inner, &slices, 0.56, &ct);
+                                }
+                                _ => {
+                                    // Smooth 5-axis alloy/compiler radar chart
+                                    let axes = ["Speed", "Purity", "Heat", "Safety", "Size"];
+                                    let vals = [
+                                        (0.76 + (phase * 1.1).sin() * 0.08 + if opt_cache { 0.12 } else { 0.0 }).clamp(0.2, 0.98),
+                                        (0.45 + pur_n * 0.46 + (phase * 0.9 + 1.0).cos() * 0.05).clamp(0.2, 0.98),
+                                        (0.32 + heat_n * 0.56 + (phase * 1.3 + 2.1).sin() * 0.06 + quench_flash * 0.15).clamp(0.2, 0.98),
+                                        (0.72 + (phase * 1.0 + 3.2).cos() * 0.07 + if opt_panic_abort { 0.12 } else { 0.0 }).clamp(0.2, 0.98),
+                                        (0.68 + (phase * 1.2 + 4.3).sin() * 0.07 + if opt_strip { 0.16 } else { 0.0 }).clamp(0.2, 0.98),
+                                    ];
+                                    radar_chart(c, inner, &axes, &vals, Color::hex(0xF59E0B), &ct);
+                                }
+                            }
+                        });
+
+                        // Custom Forged Fe Octagon Status Card reacting to live controls
+                        let card_h = 84.0f32;
+                        let tag_disp = if ingot_tag.is_empty() {
+                            "Fe-26".to_string()
+                        } else {
+                            ingot_tag.clone()
+                        };
+                        let tgt_disp = targets[target_idx.min(targets.len() - 1)];
+                        ui.custom("fe_card", chart_w, card_h, |c, r, _resp| {
+                            let bg = if is_light {
+                                Color::rgba(0.93, 0.95, 0.98, 0.95)
+                            } else {
+                                Color::rgba(0.05, 0.065, 0.095, 0.95)
+                            };
+                            c.fill_round_rect(r, 10.0, Paint::Solid(bg));
+                            c.stroke_round_rect(
+                                r,
+                                10.0,
+                                Paint::Solid(Color::hex(0xF59E0B).with_alpha(0.28 + quench_flash * 0.6)),
+                                1.0,
+                            );
+
+                            // Animated rotating Fe ring
+                            let cx = r.x + 42.0;
+                            let cy = r.center().y;
+                            let heat = ((furnace_temp - 600.0) / 1000.0).clamp(0.0, 1.0);
+                            let pulse = if live_wave {
+                                (cur_time * 3.2).sin() * 2.5
+                            } else {
+                                0.0
+                            };
+                            c.fill_circle(
+                                cx,
+                                cy,
+                                24.0 + pulse + quench_flash * 6.0,
+                                Paint::Solid(Color::hex(0xF59E0B).with_alpha(0.14 + heat * 0.22)),
+                            );
+                            c.stroke_circle(
+                                cx,
+                                cy,
+                                20.0,
+                                Paint::Solid(Color::hex(0xFBBF24).with_alpha(0.85)),
+                                2.0,
+                            );
+                            c.save();
+                            c.set_text_align(TextAlign::Center);
+                            c.set_text_baseline(TextBaseline::Middle);
+                            c.draw_text(
+                                "Fe",
+                                cx,
+                                cy,
+                                16.0,
+                                if is_light { Color::hex(0xB45309) } else { Color::hex(0xFDE68A) },
+                            );
+
+                            // Right readout text
+                            c.set_text_align(TextAlign::Left);
+                            let tx = r.x + 78.0;
+                            c.draw_text(
+                                &tag_disp,
+                                tx,
+                                r.y + 24.0,
+                                13.5,
+                                if is_light { Color::hex(0x0D111A) } else { Color::hex(0xEEF1F6) },
+                            );
+                            let meta = format!("{:.0} C  ·  {}  ·  {} Forged", smooth_temp, tgt_disp, forge_count);
+                            c.draw_text(
+                                &meta,
+                                tx,
+                                r.y + 46.0,
+                                11.5,
+                                Color::hex(0xF59E0B),
+                            );
+                            let flags = format!(
+                                "strip={} · panic_abort={} · cache={}",
+                                if opt_strip { "on" } else { "off" },
+                                if opt_panic_abort { "on" } else { "off" },
+                                if opt_cache { "on" } else { "off" },
+                            );
+                            c.draw_text(
+                                &flags,
+                                tx,
+                                r.y + 66.0,
+                                10.5,
+                                if is_light { Color::hex(0x5B657A) } else { Color::hex(0x8893A8) },
+                            );
+                            c.restore();
+                        });
+
+                        let purity_frac = ((alloy_purity - 50.0) / 50.0).clamp(0.0, 1.0);
+                        let purity_lbl = format!("Alloy Purity {:.1}%", alloy_purity);
+                        ui.progress_bar(purity_frac, &purity_lbl);
+                    },
+                );
+
+                // FLOATING DRAGGABLE WINDOW (`WindowOptions` auto-fits height + scrolls on overflow!)
+                if show_inspector {
+                    ui.window_with_open(
+                        "Alloy Build Options",
+                        WindowOptions::at(Vec2::new(w * 0.34, 58.0)).with_width(px(276.0)),
+                        &mut show_inspector,
+                        |ui| {
+                            ui.muted("Drag titlebar to move this window.");
+                            ui.checkbox("Strip symbols (-s)", &mut opt_strip);
+                            ui.checkbox("panic = \"abort\"", &mut opt_panic_abort);
+                            ui.checkbox("Incremental cache", &mut opt_cache);
+                            ui.separator();
+                            if ui.primary_button("Apply & Quench").clicked {
+                                forged_clicked = true;
+                            }
+                        },
+                    );
+                }
+            });
+
+        self.last_batches = canvas.draw_batch_count() as u32;
+        if let Some(ref mut win) = self.win {
+            self.ctx.sync_window(win);
+        }
+
+        // Commit updated state back
+        self.style_tab = style_tab;
+        self.chart_tab = chart_tab;
+        self.furnace_temp = furnace_temp;
+        self.alloy_purity = alloy_purity;
+        self.rim_glow = rim_glow;
+        self.live_wave = live_wave;
+        self.ingot_tag = ingot_tag;
+        self.target_idx = target_idx;
+        self.show_inspector = show_inspector;
+        self.opt_strip = opt_strip;
+        self.opt_panic_abort = opt_panic_abort;
+        self.opt_cache = opt_cache;
+
+        (bg_clear, forged_clicked)
+    }
+
+    fn render_webgpu_frame(&mut self, dt: f32, scale: f32) -> bool {
+        let (bg_clear, forged_clicked) = self.run_ui_frame(dt, true);
+        let sf = scale.clamp(1.0, 2.0);
+        let pw = ((self.width * sf).round() as u32).max(1);
+        let ph = ((self.height * sf).round() as u32).max(1);
+        self.fb_w = pw;
+        self.fb_h = ph;
+
+        let ok = if let Some(ref mut g) = self.webgpu {
+            if g.cfg_w != pw || g.cfg_h != ph {
+                let cfg = SurfaceConfiguration {
+                    usage: TextureUsages::RENDER_ATTACHMENT,
+                    format: g.format,
+                    width: pw,
+                    height: ph,
+                    present_mode: PresentMode::Fifo,
+                    alpha_mode: CompositeAlphaMode::Opaque,
+                };
+                if g.surface.configure(&g.device, &cfg).is_ok() {
+                    g.cfg_w = pw;
+                    g.cfg_h = ph;
+                }
+            }
+            if g.renderer
+                .prepare(&g.device, &g.queue, self.ctx.canvas(), sf)
+                .is_err()
+            {
+                false
+            } else if let Ok(frame) = g.surface.get_current_texture() {
+                let view = frame.create_view();
+                let mut enc = g
+                    .device
+                    .create_command_encoder(&CommandEncoderDescriptor {
+                        label: Some("imui_webgpu_enc"),
+                    });
+                {
+                    let mut rpass = enc.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("imui_webgpu_pass"),
+                        color_attachments: &[RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            load_op: LoadOp::Clear(gpu::Color {
+                                r: bg_clear.r as f64,
+                                g: bg_clear.g as f64,
+                                b: bg_clear.b as f64,
+                                a: 1.0,
+                            }),
+                            store_op: StoreOp::Store,
+                        }],
+                        depth_stencil_attachment: None,
+                    });
+                    g.renderer.render(&mut rpass);
+                }
+                let _ = g.queue.submit(vec![enc.finish()]);
+                let _ = frame.present();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if forged_clicked {
+            self.forge_count += 1;
+            self.quench_flash = 1.0;
+        }
+        ok
+    }
+
+    fn render_frame(&mut self, dt: f32, scale: f32) -> Vec<u8> {
+        let (bg_clear, forged_clicked) = self.run_ui_frame(dt, false);
+        let img = self
+            .renderer
+            .render_with_clear(self.ctx.canvas(), scale.clamp(1.0, 2.0), bg_clear)
+            .unwrap_or_else(|_| {
+                canvas::SoftwareRenderer::new()
+                    .render(self.ctx.canvas(), 1.0)
+                    .unwrap()
+            });
+        self.fb_w = img.width();
+        self.fb_h = img.height();
+
+        if forged_clicked {
+            self.forge_count += 1;
+            self.quench_flash = 1.0;
+        }
+
+        img.into_raw()
+    }
+}
+
+/// Interactive `imui` + `StylePainter` + `canvas::SoftwareRenderer` demo exported to JavaScript.
+#[derive(Clone)]
+#[wasm_export]
+pub struct ImuiDemo {
+    inner: Rc<RefCell<ImuiState>>,
+}
+
+#[wasm_export]
+impl ImuiDemo {
+    /// Creates a new interactive IMUI demo at logical size `width` x `height`.
+    #[js(constructor)]
+    pub fn new(width: f64, height: f64) -> ImuiDemo {
+        ImuiDemo {
+            inner: Rc::new(RefCell::new(ImuiState::new(width as f32, height as f32))),
+        }
+    }
+
+    /// Mounts a `window::Window` onto an existing DOM `<canvas id="...">` for native pointer,
+    /// keyboard, cursor, and Chinese/CJK IME input handling.
+    pub fn attach_window(&self, canvas_id: &str) -> bool {
+        self.inner.borrow_mut().attach_window(canvas_id)
+    }
+
+    /// Polls queued DOM/IME events from `window::Window` into `imui::Context`, returning `true`
+    /// if any interactive input arrived.
+    pub fn poll_events(&self) -> bool {
+        self.inner.borrow_mut().drain_window_events()
+    }
+
+    /// Resizes the logical viewport dimensions.
+    pub fn resize(&self, width: f64, height: f64) {
+        let mut s = self.inner.borrow_mut();
+        s.width = (width as f32).max(360.0);
+        s.height = (height as f32).max(300.0);
+    }
+
+    /// Syncs the website's Dark/Light theme toggle directly to `FeroForgePainter`.
+    pub fn set_site_theme(&self, is_light: bool) {
+        let mut s = self.inner.borrow_mut();
+        s.style_tab = if is_light { 1 } else { 0 };
+    }
+
+    /// Returns `true` when smooth chart animation or quench/damping transitions are active.
+    pub fn is_animating(&self) -> bool {
+        let s = self.inner.borrow();
+        s.live_wave
+            || s.quench_flash > 0.005
+            || (s.furnace_temp - s.smooth_temp).abs() > 0.5
+            || (s.alloy_purity - s.smooth_purity).abs() > 0.05
+    }
+
+    /// Initializes GPU-accelerated Browser WebGPU (`canvas::CanvasRenderer` + `gpu`).
+    /// Expects `globalThis.__fero_webgpu_device` and `globalThis.__fero_webgpu_canvas` to be set.
+    pub fn init_webgpu(&self, prefer_rgba: bool) -> bool {
+        let mut s = self.inner.borrow_mut();
+        s.init_webgpu(prefer_rgba)
+    }
+
+    /// Initializes GPU-accelerated Browser WebGL2 (`canvas::CanvasRenderer` + `gpu` WebGL2 backend).
+    /// Expects `globalThis.__fero_webgl_canvas` to be set.
+    pub fn init_webgl(&self) -> bool {
+        let mut s = self.inner.borrow_mut();
+        s.init_webgl()
+    }
+
+    /// Renders one frame directly onto the GPU (WebGPU or WebGL2) `<canvas>` swapchain.
+    pub fn render_webgpu(&self, dt: f64, scale: f64) -> bool {
+        let mut s = self.inner.borrow_mut();
+        s.render_webgpu_frame(dt as f32, scale as f32)
+    }
+
+    /// Renders one frame on CPU fallback and returns tightly-packed RGBA8 framebuffer bytes.
+    pub fn render(&self, dt: f64, scale: f64) -> Vec<u8> {
+        let mut s = self.inner.borrow_mut();
+        s.render_frame(dt as f32, scale as f32)
+    }
+
+    /// Returns the pixel width of the last rendered RGBA8 buffer.
+    pub fn fb_width(&self) -> i32 {
+        self.inner.borrow().fb_w as i32
+    }
+
+    /// Returns the pixel height of the last rendered RGBA8 buffer.
+    pub fn fb_height(&self) -> i32 {
+        self.inner.borrow().fb_h as i32
+    }
+
+    /// Returns the draw batch count recorded by `canvas::Canvas` in the last frame.
+    pub fn batch_count(&self) -> i32 {
+        self.inner.borrow().last_batches as i32
+    }
+
+    /// Returns whether a text input inside `imui` currently owns keyboard focus.
+    pub fn wants_keyboard(&self) -> bool {
+        self.inner.borrow().ctx.wants_keyboard()
+    }
+}

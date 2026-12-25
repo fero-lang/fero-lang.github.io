@@ -1,0 +1,360 @@
+//! Fero Forge — Real-time magnetic iron & molten spark simulation compiled
+//! directly from Fero to browser WebAssembly (`fero build --target js-wasm32 -s`).
+
+use std::js::wasm_export;
+
+#[derive(Clone)]
+struct Particle {
+    x: f64,
+    y: f64,
+    px: f64,
+    py: f64,
+    vx: f64,
+    vy: f64,
+    hx: f64,
+    hy: f64,
+    temp: f64,
+    size: f64,
+    mass: f64,
+}
+
+/// Deterministic xorshift64* PRNG so the simulation needs zero external crates.
+#[derive(Clone)]
+struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng {
+            state: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed },
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        x.wrapping_mul(0x2545F4914F6CDD1D)
+    }
+
+    fn unit(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) / 9007199254740992.0
+    }
+
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.unit()
+    }
+}
+
+/// Real-time 2D particle forge simulation exported as a JavaScript class.
+#[derive(Clone)]
+#[wasm_export]
+pub struct ForgeSim {
+    width: f64,
+    height: f64,
+    time: f64,
+    energy: f64,
+    rng: Rng,
+    particles: Vec<Particle>,
+    frame_buf: Vec<u8>,
+}
+
+fn push_f32_le(buf: &mut Vec<u8>, v: f64) {
+    let bits = (v as f32).to_bits();
+    buf.push((bits & 0xff) as u8);
+    buf.push(((bits >> 8) & 0xff) as u8);
+    buf.push(((bits >> 16) & 0xff) as u8);
+    buf.push(((bits >> 24) & 0xff) as u8);
+}
+
+#[wasm_export]
+impl ForgeSim {
+    /// Creates a new simulation canvas of `width` x `height` with `count` iron particles.
+    #[js(constructor)]
+    pub fn new(width: f64, height: f64, count: i32) -> ForgeSim {
+        let mut sim = ForgeSim {
+            width: if width > 100.0 { width } else { 800.0 },
+            height: if height > 100.0 { height } else { 420.0 },
+            time: 0.0,
+            energy: 0.0,
+            rng: Rng::new(2600_1337_5589),
+            particles: Vec::new(),
+            frame_buf: Vec::new(),
+        };
+        sim.populate(if count < 24 {
+            24
+        } else if count > 600 {
+            600
+        } else {
+            count
+        });
+        sim
+    }
+
+    /// Resizes the simulation bounds and recomputes lattice anchor points.
+    pub fn resize(&mut self, width: f64, height: f64) {
+        if width < 60.0 || height < 60.0 {
+            return;
+        }
+        let sx = width / self.width;
+        let sy = height / self.height;
+        self.width = width;
+        self.height = height;
+        let n = self.particles.len();
+        let cols = (((n as f64) * (width / height)).sqrt().ceil() as usize).max(4);
+        let rows = ((n + cols - 1) / cols).max(2);
+        let pad_x = width * 0.08;
+        let pad_y = height * 0.12;
+        let span_x = width - pad_x * 2.0;
+        let span_y = height - pad_y * 2.0;
+        let mut i = 0;
+        while i < n {
+            let p = &mut self.particles[i];
+            p.x *= sx;
+            p.y *= sy;
+            p.px *= sx;
+            p.py *= sy;
+            let c = i % cols;
+            let r = i / cols;
+            let stagger = if (r & 1) == 1 { 0.5 } else { 0.0 };
+            p.hx = pad_x + (((c as f64) + stagger) / (cols as f64)) * span_x;
+            p.hy = pad_y + (((r as f64) + 0.5) / (rows as f64)) * span_y;
+            i += 1;
+        }
+    }
+
+    /// Strikes the anvil at `(x, y)`, blasting nearby iron into glowing molten sparks.
+    pub fn strike(&mut self, x: f64, y: f64) {
+        let mut i = 0;
+        let n = self.particles.len();
+        while i < n {
+            let p = &mut self.particles[i];
+            let dx = p.x - x;
+            let dy = p.y - y;
+            let dist2 = dx * dx + dy * dy + 160.0;
+            let dist = dist2.sqrt();
+            let impulse = (52000.0 / dist2).min(920.0);
+            let jitter = self.rng.range(-0.35, 0.35);
+            let nx = dx / dist;
+            let ny = dy / dist;
+            p.vx += (nx - ny * jitter) * impulse;
+            p.vy += (ny + nx * jitter) * impulse - 90.0 * (impulse / 920.0);
+            let heat = (1.15 - dist / 340.0).max(0.0);
+            if heat > 0.0 {
+                p.temp = (p.temp + heat).min(1.0);
+            }
+            i += 1;
+        }
+    }
+
+    /// Advances physics by `dt` seconds and returns packed `f32` particle records
+    /// (`[x, y, px, py, temp, size]` = 24 bytes per particle).
+    ///
+    /// Modes: `0` = Magnetic Field, `1` = Forge Anvil, `2` = Fe Crystal Lattice.
+    pub fn step(&mut self, dt: f64, mx: f64, my: f64, active: bool, mode: i32) -> Vec<u8> {
+        let step_dt = if dt > 0.033 {
+            0.033
+        } else if dt < 0.001 {
+            0.016
+        } else {
+            dt
+        };
+        self.time += step_dt;
+
+        let cx = self.width * 0.5;
+        let cy = self.height * 0.5;
+        // Ambient virtual dipole gently sweeps when cursor is idle
+        let tx = if active {
+            mx
+        } else {
+            cx + (self.time * 0.85).cos() * self.width * 0.26
+        };
+        let ty = if active {
+            my
+        } else {
+            cy + (self.time * 1.25).sin() * self.height * 0.22
+        };
+
+        let mut total_e = 0.0;
+        let n = self.particles.len();
+        self.frame_buf.clear();
+        let want_bytes = n * 24;
+        if self.frame_buf.capacity() < want_bytes {
+            self.frame_buf.reserve(want_bytes - self.frame_buf.len());
+        }
+
+        let mut i = 0;
+        while i < n {
+            let p = &mut self.particles[i];
+            p.px = p.x;
+            p.py = p.y;
+
+            let dx = tx - p.x;
+            let dy = ty - p.y;
+            let dist2 = dx * dx + dy * dy + 900.0;
+            let dist = dist2.sqrt();
+
+            if mode == 0 {
+                // Mode 0: Magnetic Iron Field — attraction + tangential Lorentz swirl
+                let pull = if active { 145000.0 } else { 62000.0 } / (dist2 * p.mass);
+                let swirl = if active { 92000.0 } else { 42000.0 } / (dist2 * p.mass);
+                p.vx += (dx / dist * pull - dy / dist * swirl) * step_dt;
+                p.vy += (dy / dist * pull + dx / dist * swirl) * step_dt;
+                // Gentle pull back toward center so particles stay framed
+                p.vx += (cx - p.x) * 0.35 * step_dt;
+                p.vy += (cy - p.y) * 0.35 * step_dt;
+                p.vx *= 0.968;
+                p.vy *= 0.968;
+            } else if mode == 1 {
+                // Mode 1: Forge Anvil — gravity, bounce, and cursor magnetic furnace updraft
+                p.vy += 420.0 * step_dt;
+                if active && dist < 240.0 {
+                    let lift = (1.0 - dist / 240.0) * 1650.0;
+                    p.vx += (dx / dist * 360.0 - dy / dist * 220.0) * step_dt;
+                    p.vy -= lift * step_dt;
+                    p.temp = (p.temp + 2.4 * step_dt).min(1.0);
+                }
+                p.vx *= 0.992;
+                p.vy *= 0.992;
+            } else {
+                // Mode 2: Fe Crystal Lattice — spring-anchored iron atoms with cursor wave
+                let kx = (p.hx - p.x) * 14.0;
+                let ky = (p.hy - p.y) * 14.0;
+                p.vx += kx * step_dt;
+                p.vy += ky * step_dt;
+                if dist < 170.0 {
+                    let push = (1.0 - dist / 170.0) * (if active { 1800.0 } else { 780.0 });
+                    p.vx -= (dx / dist) * push * step_dt;
+                    p.vy -= (dy / dist) * push * step_dt;
+                    p.temp = (p.temp + (1.0 - dist / 170.0) * 3.5 * step_dt).min(1.0);
+                }
+                p.vx *= 0.90;
+                p.vy *= 0.90;
+            }
+
+            p.x += p.vx * step_dt;
+            p.y += p.vy * step_dt;
+
+            // Boundary response
+            let margin = 6.0;
+            if p.x < margin {
+                p.x = margin;
+                p.vx = p.vx.abs() * 0.72;
+            } else if p.x > self.width - margin {
+                p.x = self.width - margin;
+                p.vx = -p.vx.abs() * 0.72;
+            }
+            if p.y < margin {
+                p.y = margin;
+                p.vy = p.vy.abs() * 0.72;
+            } else if p.y > self.height - margin {
+                p.y = self.height - margin;
+                if mode == 1 {
+                    // Anvil bounce sparks!
+                    let impact = p.vy.abs();
+                    p.vy = -impact * 0.62;
+                    p.vx *= 0.88;
+                    if impact > 140.0 {
+                        p.temp = (p.temp + 0.55).min(1.0);
+                    } else if self.rng.unit() < 0.025 {
+                        // Re-ignite resting sparks from the forge bed
+                        p.vy = -self.rng.range(240.0, 490.0);
+                        p.vx = self.rng.range(-170.0, 170.0);
+                        p.temp = 1.0;
+                    }
+                } else {
+                    p.vy = -p.vy.abs() * 0.72;
+                }
+            }
+
+            let speed = (p.vx * p.vx + p.vy * p.vy).sqrt();
+            total_e += speed;
+            // Fast motion heats iron to molten amber; stillness cools back to forged steel
+            let target_heat = (speed / 440.0).min(1.0);
+            if target_heat > p.temp {
+                p.temp += (target_heat - p.temp) * (step_dt * 6.5).min(1.0);
+            } else {
+                p.temp = (p.temp - step_dt * 0.48).max(0.08);
+            }
+
+            push_f32_le(&mut self.frame_buf, p.x);
+            push_f32_le(&mut self.frame_buf, p.y);
+            push_f32_le(&mut self.frame_buf, p.px);
+            push_f32_le(&mut self.frame_buf, p.py);
+            push_f32_le(&mut self.frame_buf, p.temp);
+            push_f32_le(&mut self.frame_buf, p.size);
+            i += 1;
+        }
+
+        self.energy = if n > 0 { total_e / (n as f64) } else { 0.0 };
+        self.frame_buf.clone()
+    }
+
+    /// Number of active iron particles.
+    pub fn particle_count(&self) -> i32 {
+        self.particles.len() as i32
+    }
+
+    /// Average kinetic speed of the particle field (used for live telemetry).
+    pub fn avg_energy(&self) -> f64 {
+        self.energy
+    }
+
+    fn populate(&mut self, count: i32) {
+        self.particles.clear();
+        let n = count as usize;
+        let cols = (((n as f64) * (self.width / self.height)).sqrt().ceil() as usize).max(4);
+        let rows = ((n + cols - 1) / cols).max(2);
+        let pad_x = self.width * 0.08;
+        let pad_y = self.height * 0.12;
+        let span_x = self.width - pad_x * 2.0;
+        let span_y = self.height - pad_y * 2.0;
+
+        let mut i = 0;
+        while i < n {
+            let c = i % cols;
+            let r = i / cols;
+            let stagger = if (r & 1) == 1 { 0.5 } else { 0.0 };
+            let hx = pad_x + (((c as f64) + stagger) / (cols as f64)) * span_x;
+            let hy = pad_y + (((r as f64) + 0.5) / (rows as f64)) * span_y;
+            let x = self.rng.range(pad_x, self.width - pad_x);
+            let y = self.rng.range(pad_y, self.height - pad_y);
+            self.particles.push(Particle {
+                x,
+                y,
+                px: x,
+                py: y,
+                vx: self.rng.range(-45.0, 45.0),
+                vy: self.rng.range(-45.0, 45.0),
+                hx,
+                hy,
+                temp: self.rng.range(0.15, 0.85),
+                size: self.rng.range(1.6, 3.8),
+                mass: self.rng.range(0.75, 1.45),
+            });
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forge_sim_steps_and_strikes_all_modes() {
+        let mut sim = ForgeSim::new(800.0, 420.0, 120);
+        assert_eq!(sim.particle_count(), 120);
+        sim.resize(960.0, 440.0);
+        sim.strike(480.0, 220.0);
+        for mode in 0..3 {
+            let buf = sim.step(0.016, 420.0, 210.0, true, mode);
+            assert_eq!(buf.len(), 120 * 24);
+        }
+        assert!(sim.avg_energy() > 0.0);
+    }
+}
+

@@ -1,0 +1,11 @@
+# Generated WebAssembly artifacts (built automatically in GitHub Actions on deploy)
+wasm/
+
+# Fero build outputs
+**/target/
+
+# Pages staging output
+_site/
+
+# OS metadata
+.DS_Store

@@ -1,0 +1,15 @@
+[package]
+name = "fero_imui"
+version = "0.1.0"
+description = "Interactive imui + StylePainter live WebAssembly showcase (WebGPU + WebGL2 + Software fallback) styled to match fero-lang.github.io"
+license = "MIT"
+
+[dependencies]
+imui = { version = "0.3.1", default-features = false, features = ["window", "gpu", "software"] }
+canvas = { version = "0.2.2", default-features = false, features = ["gpu", "text", "software"] }
+gpu = { version = "0.3.9", default-features = false, features = ["webgpu", "webgl"] }
+window = { version = "0.2.2", default-features = false }
+math = "0.2.1"
+
+[profile]
+panic = "abort"

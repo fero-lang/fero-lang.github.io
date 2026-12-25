@@ -1,0 +1,30 @@
+# Resolved dependencies (written by fero: keep it with the code;
+# fero update resolves them again).
+
+[[registry]]
+name = "gpu"
+req = "0.3.9"
+version = "0.3.9"
+archive = "https://github.com/fero-lang/registry/releases/download/gpu-0.3.9/gpu-0.3.9.zip"
+sha256 = "7b9dffae43f4d27426007cb191b0158c5cea7b9100e1248c0696a15a3177f7e0"
+
+[[registry]]
+name = "math"
+req = "0.2.1"
+version = "0.2.1"
+archive = "https://github.com/fero-lang/registry/releases/download/math-0.2.1/math-0.2.1.zip"
+sha256 = "778522ee8ed241e01ec6b734ae4bae483a82fc240ffba658894910fed0b5b858"
+
+[[registry]]
+name = "physics"
+req = "0.1.0"
+version = "0.1.0"
+archive = "https://github.com/fero-lang/registry/releases/download/physics-0.1.0/physics-0.1.0.zip"
+sha256 = "73538de16b14a417a856ac62b3d373e718a8f3092a701dae4b64b68cc62df8b3"
+
+[[registry]]
+name = "slotmap"
+req = "0.1.0"
+version = "0.1.0"
+archive = "https://github.com/fero-lang/registry/releases/download/slotmap-0.1.0/slotmap-0.1.0.zip"
+sha256 = "3dad8926fa1e35d7603d7c119198fe7dc26cad9ca0df39d9069a98b05776e8dd"

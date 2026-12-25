@@ -1,0 +1,8 @@
+[package]
+name = "fero_forge"
+version = "0.1.0"
+description = "Interactive magnetic iron & molten spark physics engine compiled from Fero to WebAssembly"
+license = "MIT"
+
+[profile]
+panic = "abort"

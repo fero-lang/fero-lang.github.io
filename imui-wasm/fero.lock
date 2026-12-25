@@ -1,0 +1,107 @@
+# Resolved dependencies (written by fero: keep it with the code;
+# fero update resolves them again).
+
+[[registry]]
+name = "adler32"
+req = "0.2.0"
+version = "0.2.0"
+archive = "https://github.com/fero-lang/registry/releases/download/adler32-0.2.0/adler32-0.2.0.zip"
+sha256 = "f006794489055ffa7acefd3b803d42c6520a6447466f17ebabac9fb9fec42def"
+
+[[registry]]
+name = "atlas"
+req = "0.2.0"
+version = "0.2.0"
+archive = "https://github.com/fero-lang/registry/releases/download/atlas-0.2.0/atlas-0.2.0.zip"
+sha256 = "15b3e1f7ae81e772a2741ddfecd85485c796101280224e61e4afb6520618b1b0"
+
+[[registry]]
+name = "canvas"
+req = "0.2.2"
+version = "0.2.2"
+archive = "https://github.com/fero-lang/registry/releases/download/canvas-0.2.2/canvas-0.2.2.zip"
+sha256 = "ee22f026bd04fea99993ce1c1315765660f04199e52af54b5996740c83249a74"
+
+[[registry]]
+name = "compress"
+req = "0.2.0"
+version = "0.2.0"
+archive = "https://github.com/fero-lang/registry/releases/download/compress-0.2.0/compress-0.2.0.zip"
+sha256 = "022db89e3610433f70ce48c27e4991f1a172c3c8823b28d18f81e644c5de320f"
+
+[[registry]]
+name = "crc32"
+req = "0.2.0"
+version = "0.2.0"
+archive = "https://github.com/fero-lang/registry/releases/download/crc32-0.2.0/crc32-0.2.0.zip"
+sha256 = "f358433b63b2e8c96f55d61219bfa562854183815489be11883fff7f119631d8"
+
+[[registry]]
+name = "font"
+req = "0.3.0"
+version = "0.3.0"
+archive = "https://github.com/fero-lang/registry/releases/download/font-0.3.0/font-0.3.0.zip"
+sha256 = "ba74f59de467dda0268bae5525b0f229c5020b63cfd34c663bb8f9653a37d41d"
+
+[[registry]]
+name = "gpu"
+req = "0.3.5"
+version = "0.3.9"
+archive = "https://github.com/fero-lang/registry/releases/download/gpu-0.3.9/gpu-0.3.9.zip"
+sha256 = "7b9dffae43f4d27426007cb191b0158c5cea7b9100e1248c0696a15a3177f7e0"
+
+[[registry]]
+name = "gpu"
+req = "0.3.9"
+version = "0.3.9"
+archive = "https://github.com/fero-lang/registry/releases/download/gpu-0.3.9/gpu-0.3.9.zip"
+sha256 = "7b9dffae43f4d27426007cb191b0158c5cea7b9100e1248c0696a15a3177f7e0"
+
+[[registry]]
+name = "image"
+req = "0.3.0"
+version = "0.3.0"
+archive = "https://github.com/fero-lang/registry/releases/download/image-0.3.0/image-0.3.0.zip"
+sha256 = "4cdfbd663d171d0a627bfa0eb431677eaf67cad69b5f3cd390b9242ba8035ff8"
+
+[[registry]]
+name = "imui"
+req = "0.3.1"
+version = "0.3.1"
+archive = "https://github.com/fero-lang/registry/releases/download/imui-0.3.1/imui-0.3.1.zip"
+sha256 = "4daadd7beaa8ad7274671726282cc69d138fa51a8337f8d65cf64cf6366c542b"
+
+[[registry]]
+name = "layout"
+req = "0.2.0"
+version = "0.2.0"
+archive = "https://github.com/fero-lang/registry/releases/download/layout-0.2.0/layout-0.2.0.zip"
+sha256 = "91f23ed0b57b52c47d2929360ef3617f1f28a4fcb6452d6d45dcecde888b3b1e"
+
+[[registry]]
+name = "lru"
+req = "0.1.0"
+version = "0.1.0"
+archive = "https://github.com/fero-lang/registry/releases/download/lru-0.1.0/lru-0.1.0.zip"
+sha256 = "0ec5666cbdc32728429a88cd8383ff2c8cf0e3d0324619c9a012444ced6f104e"
+
+[[registry]]
+name = "math"
+req = "0.2.1"
+version = "0.2.1"
+archive = "https://github.com/fero-lang/registry/releases/download/math-0.2.1/math-0.2.1.zip"
+sha256 = "778522ee8ed241e01ec6b734ae4bae483a82fc240ffba658894910fed0b5b858"
+
+[[registry]]
+name = "text"
+req = "0.3.1"
+version = "0.3.1"
+archive = "https://github.com/fero-lang/registry/releases/download/text-0.3.1/text-0.3.1.zip"
+sha256 = "f17070c2502891d4017d5fc5791a94bdc8b7ebe3223fb201e686f7f35999fdef"
+
+[[registry]]
+name = "window"
+req = "0.2.2"
+version = "0.2.2"
+archive = "https://github.com/fero-lang/registry/releases/download/window-0.2.2/window-0.2.2.zip"
+sha256 = "bb06501adf017bbc3aff8ca6864c47cc02cf820f61663c21c1dd1af8a16b4646"

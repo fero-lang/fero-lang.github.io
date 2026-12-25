@@ -1,0 +1,13 @@
+[package]
+name = "fero_physics3d"
+version = "0.1.0"
+description = "Interactive 3D rigid-body physics arena powered by pure-Fero physics + gpu (WebGPU/WebGL2) + math"
+license = "MIT"
+
+[dependencies]
+physics = { version = "0.1.0", default-features = false, features = ["3d"] }
+gpu = { version = "0.3.9", default-features = false, features = ["webgpu", "webgl"] }
+math = "0.2.1"
+
+[profile]
+panic = "abort"
