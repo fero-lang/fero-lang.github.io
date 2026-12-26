@@ -407,39 +407,32 @@ let canvas = ctx.run_with_fonts(w, h, dt, renderer.fonts(), |ui| {
     });
 });`;
 
-export const PHYSICS3D_SOURCE_EXCERPT = `//! physics3d-wasm/src/lib.fr — Pure-Fero 3D Physics + GPU Arena (0.21s build)
-use gpu::{Device, Queue, RenderPassDescriptor, TextureFormat};
+export const PHYSICS3D_SOURCE_EXCERPT = `//! physics3d-wasm/src/lib.fr — Pure-Fero physics + render3d + gpu (WebGPU / WebGL2)
+use anim3d::{Camera3d, uv_sphere};
 use math::{Mat4, Quat, Vec3};
 use physics::{JointMotor, Material, d3::{Collider, Joint, RigidBody, Shape, World}};
+use render3d::{Instance3d, Light3d, Material3d, Render3d, Render3dConfig, Scene3d};
 
-// 1. Build a 3D physics world with BVH broadphase, GJK/EPA & motorized revolute joints:
-let mut world = World::with_gravity(Vec3::new(0.0, -11.5, 0.0));
-let pillar = world.add_body(RigidBody::static_body().with_position(Vec3::new(0.0, 1.05, 0.0)));
-let hammer = world.add_body(
-    RigidBody::dynamic()
-        .with_position(Vec3::new(0.0, 1.15, 0.0))
-        .with_gravity_scale(0.0),
-);
-world.add_collider(hammer, Collider::new(Shape::cuboid(3.8, 0.34, 0.36).unwrap()))?;
-world.add_joint(
-    Joint::revolute(pillar, hammer, Vec3::new(0.0, 0.1, 0.0), Vec3::ZERO, Vec3::Y, Vec3::Y)
-        .with_motor(JointMotor::new(2.55, 220.0)),
-)?;
+// 1. Initialize render3d with real-time PCF shadows, HBAO, Studio IBL, HDR Bloom & FXAA 3.11:
+let cfg = Render3dConfig::new(format).with_shadow_map_size(2048);
+let mut renderer = Render3d::with_config(&device, &queue, cfg)?;
+let gold_mat = renderer.upload_material(&Material3d::metal([1.0, 0.74, 0.22], 0.10))?;
 
-// 2. Step 3D rigid bodies with 2 substeps & stream transforms to GPU instanced buffer:
-world.step(dt * 0.5);
-world.step(dt * 0.5);
+// 2. Step 3D rigid bodies (BVH broadphase, GJK/EPA, PGS solver, motorized revolute joints):
+world.step(dt);
+scene.clear_draws();
+scene.studio_ibl_strength = 0.95; // or set toon_strength / outline_strength for Cel-Shaded mode!
 for body in bodies.iter() {
     let b = world.body(body.handle).unwrap();
-    let (pos, rot) = (b.position(), b.rotation()); // Vec3 + Quat -> 64-byte GPU instance
-    pack_instance(&mut inst_bytes, pos, rot, body.half_extents, body.color);
+    let xf = Mat4::from_scale_rotation_translation(body.scale, b.rotation(), b.position());
+    scene.add_instance(Instance3d::new(meshes.get(body.mesh), mats.get(body.mat), xf));
+    if body.is_emissive() {
+        scene.add_light(Light3d::point(b.position(), body.light_rgb(), 14.0, 8.5));
+    }
 }
-queue.write_buffer(&inst_buf, 0, &inst_bytes)?;
 
-// 3. Draw all 3D ingots & spheres in 2 instanced WebGPU / WebGL2 draw calls with depth buffer:
-rpass.set_pipeline(&pbr_pipeline);
-rpass.draw_indexed(cube_indices, box_count, 0, 0, 0);
-rpass.draw_indexed(sphere_indices, sphere_count, 0, 0, box_count);`;
+// 3. Render the full 7-pass HDR pipeline into the browser WebGPU / WebGL2 canvas:
+renderer.render(&device, &queue, &mut encoder, &frame_view, width, height, &scene)?;`;
 
 // Curated showcase of the 62 official pure-Fero crates (fero-crates)
 export const ECOSYSTEM_CRATES = [

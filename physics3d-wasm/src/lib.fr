@@ -1,574 +1,37 @@
-//! Fero 3D Rigid-Body Physics Forge — Luxury Precious-Metal & Gemstone Showcase.
+//! Fero 3D Rigid-Body Physics Forge — Powered by Pure-Fero `physics` + `render3d` + `gpu`.
 //!
 //! Runs pure-Fero `physics::d3::World` (BVH broadphase, GJK/EPA narrowphase, PGS impulse solver,
 //! 3D convex hulls, capsules, boxes, spheres, motorized revolute joints) rendered live in 3D via
-//! pure-Fero `gpu` (WebGPU + WebGL2) with instanced procedural HDR studio IBL, real-time contact
-//! shadows, colored jewel caustics, and multi-material precious-metal / faceted-gemstone PBR.
+//! `render3d::Render3d` on `gpu` (Browser WebGPU + WebGL2 fallback) with:
+//! - Real-time directional PCF soft shadows (self-shadowing across every falling & stacked body)
+//! - Depth-based HBAO/SSAO contact & crevice occlusion
+//! - Procedural PBR albedo / tangent-space normal / ORM textures with mipmaps
+//! - Procedural HDR Studio IBL for gleaming 24K gold, rose gold, platinum, and Damascus titanium
+//! - Dynamic point lights attached to magma orbs and cut gemstones
+//! - Selective HDR Bloom, ACES filmic tonemapping, FXAA 3.11, and live PBR / Cel-Shaded toggle
 
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::js::wasm_export;
+use std::{cell::RefCell, js::wasm_export, rc::Rc};
 
+use anim3d::{Camera3d, CameraMode, MeshData, Vertex3d, uv_sphere};
 use gpu::{
-    Backends, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBindingType,
-    BufferDescriptor, BufferInitDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites,
-    CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode, DepthStencilState, Device,
-    DeviceDescriptor, Extent3d, Face, FragmentState, FrontFace, IndexFormat, Instance, LoadOp,
-    MultisampleState, PipelineLayoutDescriptor, PresentMode, PrimitiveState, PrimitiveTopology,
-    Queue, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages,
-    StencilState, StoreOp, Surface, SurfaceConfiguration, SurfaceTarget, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
-    VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+    Backends, CommandEncoderDescriptor, CompositeAlphaMode, Device, DeviceDescriptor, Instance,
+    PresentMode, Queue, Surface, SurfaceConfiguration, SurfaceTarget, TextureFormat, TextureUsages,
 };
 use math::{Mat4, Quat, Vec3, Vec4};
 use physics::{
     BodyHandle, JointMotor, Material,
     d3::{Collider, Joint, RigidBody, Shape, World},
 };
-
-// ============================================================================
-// Strict W3C WGSL 1.0 Luxury PBR + HDR Studio IBL + Gemstone Dispersion Shader
-// ============================================================================
-
-const SCENE_WGSL: &str = r#"
-struct CameraUniform {
-    view_proj: mat4x4<f32>,
-    cam_pos_time: vec4<f32>,
-    theme_params: vec4<f32>,
-    casters: array<vec4<f32>, 12>,
-    caster_col: array<vec4<f32>, 12>,
+use render3d::{
+    Instance3d, Light3d, Material3d, MaterialHandle, MeshHandle, Render3d, Render3dConfig, Scene3d,
 };
 
-@group(0) @binding(0)
-var<uniform> cam: CameraUniform;
-
-struct VsIn {
-    @location(0) pos: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) inst_pos_glow: vec4<f32>,
-    @location(4) inst_rot: vec4<f32>,
-    @location(5) inst_scale_kind: vec4<f32>,
-    @location(6) inst_color: vec4<f32>,
-};
-
-struct VsOut {
-    @builtin(position) clip_pos: vec4<f32>,
-    @location(0) world_pos: vec3<f32>,
-    @location(1) world_normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) color: vec4<f32>,
-    @location(4) meta: vec2<f32>,
-    @location(5) local_pos: vec3<f32>,
-    @location(6) local_normal: vec3<f32>,
-};
-
-fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
-    let u = q.xyz;
-    let s = q.w;
-    let t = 2.0 * cross(u, v);
-    return v + s * t + cross(u, t);
-}
-
-fn hash31(p: vec3<f32>) -> f32 {
-    var q = fract(p * 0.1031);
-    q = q + vec3<f32>(dot(q, q.yzx + vec3<f32>(33.33, 33.33, 33.33)));
-    return fract((q.x + q.y) * q.z);
-}
-
-fn noise3(p: vec3<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (vec3<f32>(3.0, 3.0, 3.0) - 2.0 * f);
-
-    let n000 = hash31(i + vec3<f32>(0.0, 0.0, 0.0));
-    let n100 = hash31(i + vec3<f32>(1.0, 0.0, 0.0));
-    let n010 = hash31(i + vec3<f32>(0.0, 1.0, 0.0));
-    let n110 = hash31(i + vec3<f32>(1.0, 1.0, 0.0));
-    let n001 = hash31(i + vec3<f32>(0.0, 0.0, 1.0));
-    let n101 = hash31(i + vec3<f32>(1.0, 0.0, 1.0));
-    let n011 = hash31(i + vec3<f32>(0.0, 1.0, 1.0));
-    let n111 = hash31(i + vec3<f32>(1.0, 1.0, 1.0));
-
-    let nx00 = mix(n000, n100, u.x);
-    let nx10 = mix(n010, n110, u.x);
-    let nx01 = mix(n001, n101, u.x);
-    let nx11 = mix(n011, n111, u.x);
-    let nxy0 = mix(nx00, nx10, u.y);
-    let nxy1 = mix(nx01, nx11, u.y);
-    return mix(nxy0, nxy1, u.z);
-}
-
-fn fbm3(p: vec3<f32>) -> f32 {
-    var v = 0.0;
-    var a = 0.5;
-    var q = p;
-    v = v + a * noise3(q); q = q * 2.02 + vec3<f32>(13.7, 7.1, 19.3); a = a * 0.5;
-    v = v + a * noise3(q); q = q * 2.01 + vec3<f32>(5.3, 17.9, 11.1); a = a * 0.5;
-    v = v + a * noise3(q);
-    return v;
-}
-
-fn bump_normal(n: vec3<f32>, pos: vec3<f32>, h: f32, strength: f32) -> vec3<f32> {
-    let dpdx_p = dpdx(pos);
-    let dpdy_p = dpdy(pos);
-    let dhdx = dpdx(h);
-    let dhdy = dpdy(h);
-    let r1 = cross(dpdy_p, n);
-    let r2 = cross(n, dpdx_p);
-    let det = dot(dpdx_p, r1);
-    let adet = abs(det);
-    if adet < 0.000001 {
-        return n;
-    }
-    let sgn = select(-1.0, 1.0, det >= 0.0);
-    let grad = sgn * (dhdx * r1 + dhdy * r2);
-    return normalize(adet * n - grad * strength);
-}
-
-// Fast 2-op studio hemisphere ambient (replaces redundant second env lookup on metals)
-fn hemi_ambient(n: vec3<f32>, is_light: f32) -> vec3<f32> {
-    let t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let dark_h = mix(vec3<f32>(0.22, 0.14, 0.06), vec3<f32>(0.42, 0.48, 0.62), t);
-    let light_h = mix(vec3<f32>(0.52, 0.55, 0.62), vec3<f32>(0.95, 0.96, 0.99), t);
-    return mix(dark_h, light_h, is_light);
-}
-
-// High-Contrast Luxury Jewelry Studio HDR IBL Environment
-// Sharp studio softboxes + negative-fill velvet panels + golden horizon strip.
-fn sample_studio_env(dir: vec3<f32>, rough: f32, is_light: f32) -> vec3<f32> {
-    let d = normalize(dir);
-    let r = clamp(rough, 0.01, 0.95);
-
-    // Base studio cyclorama (deep royal sapphire-obsidian vs pearl platinum)
-    let up_t = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
-    let dark_sky = mix(vec3<f32>(0.010, 0.013, 0.024), vec3<f32>(0.042, 0.068, 0.135), smoothstep(0.35, 1.0, up_t));
-    let light_sky = mix(vec3<f32>(0.58, 0.62, 0.70), vec3<f32>(0.96, 0.97, 0.99), smoothstep(0.30, 1.0, up_t));
-    var env = mix(dark_sky, light_sky, is_light);
-
-    // Crisp molten champagne horizon strip (classic watch & jewelry photography reflection line)
-    let horiz_exp = mix(24.0, 4.0, r);
-    let horiz = exp(-abs(d.y + 0.01) * horiz_exp) * mix(1.0, 0.30, r);
-    let horiz_az = 0.55 + 0.45 * cos(d.x * 3.14159 - 0.6);
-    env = env + vec3<f32>(1.15, 0.72, 0.24) * horiz * horiz_az * mix(0.85, 0.35, is_light);
-
-    // Softbox 1: Hero overhead warm champagne elongated strip light
-    let sb1_dir = normalize(vec3<f32>(0.42, 0.78, 0.46));
-    let sb1_dot = max(dot(d, sb1_dir), 0.0);
-    let sb1 = smoothstep(0.88 - r * 0.30, 0.98 - r * 0.05, sb1_dot);
-    let sb1_halo = pow(sb1_dot, mix(16.0, 3.5, r)) * 0.34;
-    env = env + vec3<f32>(3.4, 2.95, 2.35) * (sb1 * mix(1.05, 0.42, r) + sb1_halo);
-
-    // Softbox 2: Left icy diamond-cyan architectural strip
-    let sb2_dir = normalize(vec3<f32>(-0.80, 0.42, -0.42));
-    let sb2_dot = max(dot(d, sb2_dir), 0.0);
-    let sb2 = smoothstep(0.84 - r * 0.28, 0.97 - r * 0.05, sb2_dot);
-    let sb2_halo = pow(sb2_dot, mix(12.0, 3.0, r)) * 0.30;
-    env = env + vec3<f32>(0.80, 1.75, 3.05) * (sb2 * mix(0.95, 0.36, r) + sb2_halo);
-
-    // Softbox 3: Right molten gold accent panel
-    let sb3_dir = normalize(vec3<f32>(0.82, 0.24, -0.52));
-    let sb3_dot = max(dot(d, sb3_dir), 0.0);
-    let sb3 = smoothstep(0.84 - r * 0.28, 0.96 - r * 0.05, sb3_dot);
-    env = env + vec3<f32>(2.85, 1.38, 0.28) * sb3 * mix(0.90, 0.34, r);
-
-    // Softbox 4: Razor-sharp overhead pinpoint jewelry spotlight (makes diamond facets flash!)
-    let sp_dir = normalize(vec3<f32>(-0.22, 0.94, 0.24));
-    let sp_dot = max(dot(d, sp_dir), 0.0);
-    let sp = pow(sp_dot, mix(220.0, 16.0, r));
-    env = env + vec3<f32>(5.4, 5.0, 4.6) * sp * (1.0 - r * 0.72);
-
-    // Softbox 5: Front-right subtle fill strip (illuminates front bevels cleanly)
-    let sb5_dir = normalize(vec3<f32>(0.58, 0.34, 0.74));
-    let sb5_dot = max(dot(d, sb5_dir), 0.0);
-    let sb5 = smoothstep(0.86 - r * 0.26, 0.975 - r * 0.05, sb5_dot);
-    env = env + vec3<f32>(1.95, 1.88, 1.80) * sb5 * mix(0.68, 0.24, r);
-
-    // Subtle dark negative-fill velvet bands (essential for real metal contrast!)
-    let neg_band = smoothstep(0.42, 0.85, abs(d.z)) * smoothstep(0.12, 0.55, d.y) * (1.0 - smoothstep(0.68, 0.94, d.y));
-    env = env * (1.0 - neg_band * 0.42 * (1.0 - is_light));
-
-    // Floor bounce from golden arena ring below
-    if d.y < 0.0 {
-        let floor_b = clamp(-d.y, 0.0, 1.0);
-        let warm_bounce = mix(vec3<f32>(0.22, 0.13, 0.03), vec3<f32>(0.02, 0.03, 0.05), floor_b);
-        env = mix(env, warm_bounce + vec3<f32>(0.28, 0.16, 0.04) * exp(-floor_b * 3.8), 0.70);
-    }
-
-    return env;
-}
-
-// GGX-inspired crisp specular highlight helper
-fn spec_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
-    let h = normalize(l + v);
-    let ndh = max(dot(n, h), 0.0);
-    let ndl = max(dot(n, l), 0.0);
-    let a = max(rough * rough, 0.0025);
-    let a2 = a * a;
-    let d_den = ndh * ndh * (a2 - 1.0) + 1.0;
-    let d_ggx = a2 / (3.14159 * d_den * d_den + 0.0001);
-    return min(d_ggx * ndl * 0.28, 12.0);
-}
-
-@vertex
-fn vs_main(in: VsIn) -> VsOut {
-    let scaled = in.pos * in.inst_scale_kind.xyz;
-    let world_p = quat_rotate(in.inst_rot, scaled) + in.inst_pos_glow.xyz;
-    let world_n = normalize(quat_rotate(in.inst_rot, in.normal));
-    var out: VsOut;
-    out.clip_pos = cam.view_proj * vec4<f32>(world_p, 1.0);
-    out.world_pos = world_p;
-    out.world_normal = world_n;
-    out.uv = in.uv;
-    out.color = in.inst_color;
-    out.meta = vec2<f32>(in.inst_pos_glow.w, in.inst_scale_kind.w);
-    out.local_pos = scaled;
-    out.local_normal = normalize(in.normal);
-    return out;
-}
-
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let base_n = normalize(in.world_normal);
-    let view_dir = normalize(cam.cam_pos_time.xyz - in.world_pos);
-    let is_light = cam.theme_params.x;
-    let glow = in.meta.x;
-    let mat_id = in.meta.y;
-    let rough_param = clamp(in.color.a, 0.02, 0.85);
-
-    let key_dir = normalize(vec3<f32>(0.42, 0.86, 0.40));
-    let rim_dir = normalize(vec3<f32>(-0.78, 0.44, -0.45));
-    let spot_dir = normalize(vec3<f32>(-0.18, 0.96, 0.20));
-
-    var col = vec3<f32>(0.0, 0.0, 0.0);
-
-    if mat_id > 4.5 {
-        // ====================================================================
-        // Material 5: Seamless Velvet Obsidian Jewelry Studio Cyclorama Dome
-        // ====================================================================
-        let sky_dir = normalize(in.world_pos - cam.cam_pos_time.xyz);
-        let elev = clamp(sky_dir.y, -0.25, 1.0);
-        let dark_bg = mix(
-            vec3<f32>(0.015, 0.020, 0.036),
-            vec3<f32>(0.038, 0.058, 0.112),
-            smoothstep(-0.08, 0.55, elev)
-        );
-        let light_bg = mix(
-            vec3<f32>(0.84, 0.87, 0.92),
-            vec3<f32>(0.95, 0.97, 0.99),
-            smoothstep(-0.08, 0.60, elev)
-        );
-        var bg = mix(dark_bg, light_bg, is_light);
-
-        // Seamless velvet horizon glow (matches floor radial fade seamlessly!)
-        let horiz_band = exp(-abs(elev + 0.02) * 11.0);
-        bg = bg + vec3<f32>(0.18, 0.10, 0.04) * horiz_band * mix(0.65, 0.10, is_light);
-        let zenith_dim = smoothstep(0.18, 0.85, elev);
-        bg = mix(bg, mix(vec3<f32>(0.010, 0.014, 0.026), vec3<f32>(0.90, 0.93, 0.98), is_light), zenith_dim * 0.55);
-        col = bg;
-    } else if mat_id > 3.5 {
-        // ====================================================================
-        // Material 4: Black Mirror Obsidian & 24K Inlaid Gold Pedestal Floor
-        //             with Fast Analytic Contact Shadows + Jewel Caustics!
-        // ====================================================================
-        let p = in.world_pos.xz;
-        let dist2 = dot(p, p);
-        let dist = sqrt(dist2);
-        let radial_fade = 1.0 - smoothstep(7.8, 22.0, dist);
-
-        // Smooth zero-noise analytic dark obsidian marble veining (20x faster than 2x fbm3!)
-        let w1 = sin(p.x * 0.55 + cos(p.y * 0.48) * 1.35);
-        let w2 = sin(p.y * 0.62 - p.x * 0.38 + w1 * 1.15);
-        let vein_base = 1.0 - abs(w2);
-        let vein = vein_base * vein_base * vein_base;
-
-        // Sleek large polished obsidian slabs (2.6m x 2.6m) with whisper-thin seams
-        let tile = fract(p * 0.38);
-        let seam_d = min(min(tile.x, 1.0 - tile.x), min(tile.y, 1.0 - tile.y));
-        let seam = 1.0 - smoothstep(0.004, 0.012, seam_d);
-
-        // Inlaid 24K gold & sapphire concentric pedestal rings
-        let d_r1 = abs(dist - 3.65);
-        let ring1 = 1.0 - smoothstep(0.018, 0.068, d_r1);
-        let ring1_core = 1.0 - smoothstep(0.006, 0.022, d_r1);
-        let d_r2 = abs(dist - 7.40);
-        let ring2 = 1.0 - smoothstep(0.020, 0.072, d_r2);
-        let ring2_core = 1.0 - smoothstep(0.006, 0.022, d_r2);
-
-        let n = base_n;
-        let ndv = max(dot(n, view_dir), 0.001);
-        let refl_dir = reflect(-view_dir, n);
-
-        // Ultra-fast analytic soft shadows + vivid jewel caustics (max 12 deduplicated casters, zero exp!)
-        var shadow = 1.0;
-        var floor_caustic = vec3<f32>(0.0, 0.0, 0.0);
-        let caster_count = i32(cam.theme_params.y);
-        for (var i: i32 = 0; i < 12; i = i + 1) {
-            if i >= caster_count {
-                break;
-            }
-            let c = cam.casters[i];
-            let rel = c.xyz - in.world_pos;
-            let horiz_d2 = rel.x * rel.x + rel.z * rel.z;
-            if horiz_d2 > 26.0 {
-                continue;
-            }
-            let cc = cam.caster_col[i];
-            let rad = c.w;
-            let h_above = max(c.y, 0.0);
-            let h_fade = 1.0 / (1.0 + h_above * 0.20);
-
-            // Directional soft shadow along key_dir (squared-distance test, zero sqrt when outside!)
-            let proj = dot(rel, key_dir);
-            if proj > 0.0 {
-                let perp = rel - key_dir * proj;
-                let d_ray2 = dot(perp, perp);
-                let pen = rad + proj * 0.20;
-                let pen_outer = pen * 1.32;
-                if d_ray2 < pen_outer * pen_outer {
-                    let occ = 1.0 - smoothstep(rad * 0.38, pen_outer, sqrt(d_ray2));
-                    shadow = shadow * (1.0 - occ * 0.64 * h_fade);
-                }
-            }
-
-            // Crisp soft contact AO right underneath each body
-            let ao_r = rad * 1.38 + h_above * 0.28;
-            if horiz_d2 < ao_r * ao_r {
-                let ao_fade = 1.0 / (1.0 + h_above * 1.15);
-                let contact_ao = (1.0 - smoothstep(rad * 0.24, ao_r, sqrt(horiz_d2))) * ao_fade;
-                shadow = shadow * (1.0 - contact_ao * 0.56);
-            }
-
-            // Focused, jewel-saturated caustic glow pool right around each gem/magma orb!
-            let glow_str = cc.a;
-            if glow_str > 0.01 {
-                let hy = h_above * 0.85 + 0.32;
-                let d2 = horiz_d2 + hy * hy;
-                let pool = (rad * rad * 0.96) / (d2 * d2 * 0.42 + d2 + 0.18);
-                floor_caustic = floor_caustic + cc.rgb * pool * glow_str * 0.56;
-            }
-        }
-        shadow = clamp(shadow, 0.12, 1.0);
-
-        // Rich deep glossy obsidian mirror reflection
-        let rough = clamp(0.14 + (1.0 - vein) * 0.08 + seam * 0.35, 0.08, 0.55);
-        let f_obs = 0.04 + 0.96 * pow(1.0 - ndv, 4.8);
-        let env_refl = sample_studio_env(refl_dir, rough, is_light);
-
-        let dark_obs = vec3<f32>(0.012, 0.015, 0.024) + vec3<f32>(0.038, 0.030, 0.020) * vein;
-        let light_obs = vec3<f32>(0.78, 0.81, 0.86) - vec3<f32>(0.08, 0.07, 0.06) * vein;
-        let base_col = mix(dark_obs, light_obs, is_light) * (1.0 - seam * 0.60);
-
-        let gold_inlay = vec3<f32>(1.55, 0.96, 0.20) * ring1_core + vec3<f32>(0.85, 0.44, 0.06) * ring1 * 0.52;
-        let saph_inlay = vec3<f32>(0.36, 0.88, 1.65) * ring2_core + vec3<f32>(0.14, 0.44, 0.95) * ring2 * 0.42;
-        let center_halo = vec3<f32>(0.22, 0.13, 0.03) * (1.0 / (1.0 + dist2 * 0.11)) * mix(1.0, 0.20, is_light);
-
-        let ndl = max(dot(n, key_dir), 0.0);
-        let spec_k = spec_lobe(n, view_dir, key_dir, rough);
-        let floor_lit = (base_col * (0.50 + 0.55 * ndl)
-            + env_refl * f_obs * mix(0.42, 0.28, is_light)
-            + vec3<f32>(1.0, 0.94, 0.84) * spec_k * mix(0.32, 0.18, is_light)) * shadow
-            + floor_caustic * mix(1.0, 0.40, is_light)
-            + (gold_inlay + saph_inlay + center_halo) * radial_fade;
-
-        let fog_c = mix(vec3<f32>(0.016, 0.022, 0.040), vec3<f32>(0.85, 0.88, 0.93), is_light);
-        col = mix(fog_c, floor_lit, radial_fade);
-    } else if mat_id > 2.5 {
-        // ====================================================================
-        // Material 3: Glossy Black Obsidian & Incandescent Molten Magma Core
-        // ====================================================================
-        let sp = normalize(in.local_pos);
-        let f1 = fbm3(sp * 2.1);
-        let f2 = fbm3(sp * 3.1 + vec3<f32>(f1 * 1.45, -f1 * 1.15, f1 * 0.95));
-        let ridge = 1.0 - abs(f2 * 2.0 - 1.0);
-        let crack = smoothstep(0.64, 0.95, ridge);
-        let hot_core = smoothstep(0.82, 0.99, ridge);
-
-        let crust_h = (1.0 - crack) * (0.72 + f1 * 0.28);
-        let n = bump_normal(base_n, in.world_pos, crust_h, 0.16);
-        let ndv = max(dot(n, view_dir), 0.001);
-        let refl_dir = reflect(-view_dir, n);
-
-        // Mirror-gloss volcanic obsidian glass crust reflecting studio softboxes!
-        let crust_rough = mix(0.10, 0.28, f1);
-        let f_obs = 0.08 + 0.92 * pow(1.0 - ndv, 4.0);
-        let env_r = sample_studio_env(refl_dir, crust_rough, is_light) * f_obs * (1.0 - crack * 0.7);
-        let spec_k = spec_lobe(n, view_dir, key_dir, crust_rough) * (1.0 - crack * 0.8);
-        let crust_base = vec3<f32>(0.035, 0.032, 0.040) * (1.0 - crack);
-
-        let pulse = 0.90 + 0.14 * sin(cam.cam_pos_time.w * 3.4 + f1 * 5.0);
-        let lava_grad = mix(vec3<f32>(1.65, 0.24, 0.02), vec3<f32>(2.85, 1.95, 0.72), hot_core);
-        let emissive = lava_grad * (crack * 1.55 + 0.08) * (0.85 + glow * 0.45) * pulse;
-        let fresnel_heat = vec3<f32>(1.45, 0.46, 0.06) * pow(1.0 - ndv, 3.0) * 0.45;
-
-        col = crust_base + env_r * 1.05 + vec3<f32>(1.0, 0.90, 0.76) * spec_k * 0.85 + emissive + fresnel_heat;
-    } else if mat_id > 1.5 {
-        // ====================================================================
-        // Material 2: Museum-Grade Deep Brilliant-Cut Precious Gemstones
-        //             (Pigeon-Blood Ruby / Colombian Emerald / Kashmir Sapphire
-        //              / Imperial Amethyst / Fire Diamond)
-        // ====================================================================
-        let n = base_n;
-        let ndv = max(dot(n, view_dir), 0.001);
-        let refl_dir = reflect(-view_dir, n);
-        let gem_tint = in.color.rgb;
-        let min_c = min(gem_tint.r, min(gem_tint.g, gem_tint.b));
-        let is_diamond = smoothstep(0.55, 0.85, min_c);
-
-        // 1. High-IOR Dielectric Crystal Surface Mirror Reflection (crisp white specular!)
-        let f0 = mix(0.09, 0.22, is_diamond);
-        let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 4.4);
-        let surf_refl = sample_studio_env(refl_dir, 0.018, is_light);
-
-        // 2. Single-pass Internal Refraction + Pavilion Bounce + Analytic Spectral Fire!
-        let eta_g = mix(0.54, 0.41, is_diamond);
-        let refr_g = refract(-view_dir, n, eta_g);
-        let inner_n = normalize(-n * 0.72 + normalize(in.local_pos + vec3<f32>(0.02, -0.45, 0.02)) * 0.52);
-        let tir_g = normalize(reflect(refr_g, inner_n));
-
-        let tir_env = sample_studio_env(tir_g, 0.035, is_light);
-        let tir_lum = dot(tir_env, vec3<f32>(0.299, 0.587, 0.114));
-        // Analytic chromatic dispersion prism tint along facet exit angle (zero extra IBL lookups!)
-        let disp_phase = dot(tir_g, vec3<f32>(0.65, 0.35, -0.68));
-        let prism = vec3<f32>(1.0 + disp_phase * 0.32, 1.0, 1.0 - disp_phase * 0.36);
-        let dispersed_tir = tir_env * prism;
-
-        // Beer-Lambert Deep Royal Absorption: rich dark jewel body, NEVER pastel white!
-        let absorb = max(gem_tint, vec3<f32>(0.015, 0.015, 0.015));
-        let deep_body = pow(absorb, vec3<f32>(2.4, 2.4, 2.4));
-        let vivid_core = pow(absorb, vec3<f32>(1.35, 1.35, 1.35));
-
-        // Internal facet fire: dark facets stay deep wine/emerald/cobalt, lit facets blaze!
-        let inner_spark = pow(max(dot(tir_g, spot_dir), 0.0), 22.0) * 1.85
-            + pow(max(dot(tir_g, key_dir), 0.0), 14.0) * 1.15;
-        let deep_fill = deep_body * (0.22 + 0.30 * max(dot(n, key_dir), 0.0));
-
-        // Diamond vs Colored Gem optical mix
-        let colored_internal = deep_fill
-            + vivid_core * (tir_lum * 1.45 + inner_spark * 0.95)
-            + dispersed_tir * vivid_core * 0.65;
-        let diamond_internal = dispersed_tir * 1.45
-            + vec3<f32>(0.10, 0.14, 0.22) * (0.3 + 0.5 * (1.0 - ndv))
-            + vec3<f32>(1.2, 0.92, 0.72) * pow(max(dot(tir_g, spot_dir), 0.0), 18.0) * 1.6
-            + vec3<f32>(0.55, 0.95, 1.45) * pow(max(dot(tir_g, key_dir), 0.0), 18.0) * 1.6;
-        let internal_col = mix(colored_internal, diamond_internal, is_diamond);
-
-        // 3. Razor-sharp pinpoint star specular glints on cut crystal facets
-        let glint1 = spec_lobe(n, view_dir, spot_dir, 0.022) * 1.55;
-        let glint2 = spec_lobe(n, view_dir, key_dir, 0.030) * 1.10;
-        let glint3 = spec_lobe(n, view_dir, rim_dir, 0.036) * 0.75;
-        let star_glints = vec3<f32>(1.0, 0.98, 0.95) * (glint1 + glint2)
-            + vec3<f32>(0.68, 0.90, 1.0) * glint3;
-
-        // Crisp translucent glowing jewel rim (saturated, not white!)
-        let jewel_rim = mix(vivid_core, vec3<f32>(0.85, 0.94, 1.0), is_diamond)
-            * pow(1.0 - ndv, 3.0) * (0.65 + glow * 0.30);
-
-        col = internal_col * (1.0 - fresnel * 0.50)
-            + surf_refl * (fresnel * mix(0.85, 1.35, is_diamond) + 0.04)
-            + star_glints * mix(0.75, 1.15, is_diamond)
-            + jewel_rim;
-    } else if mat_id > 0.5 {
-        // ====================================================================
-        // Material 1: Watch-Grade Brushed Satin Titanium / Forged Damascus Alloy
-        // ====================================================================
-        let lp = in.local_pos;
-        // Fast analytic flowing Damascus satin (zero 3D noise hashes!)
-        let damascus = sin(lp.x * 4.5 + sin(lp.y * 8.5 + lp.z * 6.5) * 1.35) * 0.5 + 0.5;
-        let n = base_n;
-        let ndv = max(dot(n, view_dir), 0.001);
-        let refl_dir = reflect(-view_dir, n);
-
-        // Detect real 3D 45-degree chamfer bevel faces for crisp machined edge gleams!
-        let an = abs(in.local_normal);
-        let is_bevel = smoothstep(0.20, 0.45, min(max(an.x, an.y), max(an.z, min(an.x, an.y))));
-
-        let f0 = in.color.rgb * (0.88 + damascus * 0.24 + is_bevel * 0.18);
-        let rough = clamp(rough_param + (1.0 - damascus) * 0.07 - is_bevel * 0.06, 0.08, 0.34);
-        let fresnel = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * pow(1.0 - ndv, 5.0);
-
-        let env_refl = sample_studio_env(refl_dir, rough, is_light);
-        let env_diff = hemi_ambient(n, is_light);
-        let spec_k = spec_lobe(n, view_dir, key_dir, rough);
-        let spec_r = spec_lobe(n, view_dir, rim_dir, rough * 1.1);
-
-        let floor_ao = smoothstep(-0.2, 1.0, in.world_pos.y) * 0.18 + 0.82;
-        let bevel_gleam = (f0 + vec3<f32>(0.25, 0.28, 0.34)) * is_bevel * (0.18 + 0.35 * pow(1.0 - ndv, 2.0));
-
-        col = (f0 * env_diff * 0.26
-            + env_refl * fresnel * 1.28
-            + f0 * (vec3<f32>(1.15, 1.04, 0.88) * spec_k * 0.90 + vec3<f32>(0.55, 0.84, 1.0) * spec_r * 0.48)
-            + bevel_gleam) * floor_ao;
-    } else {
-        // ====================================================================
-        // Material 0: Mirror-Polished Precious Metals
-        //             (24K Bullion Gold / Rose Gold / Liquid Platinum / Chrome)
-        // ====================================================================
-        let n = base_n;
-        let ndv = max(dot(n, view_dir), 0.001);
-        let refl_dir = reflect(-view_dir, n);
-
-        let an = abs(in.local_normal);
-        let is_bevel = smoothstep(0.20, 0.45, min(max(an.x, an.y), max(an.z, min(an.x, an.y))));
-
-        // True conductor Fresnel: 24K gold reflects deep golden HDR studio softboxes!
-        let f0 = in.color.rgb;
-        let rough = clamp(rough_param - is_bevel * 0.03, 0.025, 0.22);
-        let fresnel = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * pow(1.0 - ndv, 5.0);
-
-        let env_refl = sample_studio_env(refl_dir, rough, is_light);
-        let env_diff = hemi_ambient(n, is_light);
-        let spec_k = spec_lobe(n, view_dir, key_dir, rough);
-        let spec_s = spec_lobe(n, view_dir, spot_dir, max(rough * 0.72, 0.022));
-        let spec_r = spec_lobe(n, view_dir, rim_dir, rough * 1.15);
-
-        let floor_ao = smoothstep(-0.2, 0.9, in.world_pos.y) * 0.16 + 0.84;
-        let sheen = f0 * pow(1.0 - ndv, 3.0) * 0.26;
-        let bevel_gleam = f0 * is_bevel * 0.30;
-
-        col = (f0 * env_diff * 0.20
-            + env_refl * fresnel * 1.18
-            + f0 * (vec3<f32>(1.10, 0.98, 0.84) * spec_k * 0.80
-                + vec3<f32>(1.20, 1.10, 0.96) * spec_s * 0.65
-                + vec3<f32>(0.65, 0.88, 1.05) * spec_r * 0.36)
-            + sheen + bevel_gleam) * floor_ao;
-    }
-
-    // Distance atmospheric blend (skip for sky dome)
-    if mat_id < 4.5 {
-        let cam_dist = length(cam.cam_pos_time.xyz - in.world_pos);
-        let fog_c = mix(vec3<f32>(0.016, 0.022, 0.040), vec3<f32>(0.85, 0.88, 0.93), is_light);
-        col = mix(col, fog_c, smoothstep(22.0, 46.0, cam_dist) * 0.65);
-    }
-
-    // ACES Filmic Tone Mapping (preserves rich saturation & gleaming HDR highlights!)
-    let a = col * (col * 2.51 + vec3<f32>(0.03, 0.03, 0.03));
-    let b = col * (col * 2.43 + vec3<f32>(0.59, 0.59, 0.59)) + vec3<f32>(0.14, 0.14, 0.14);
-    let mapped = clamp(a / b, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
-    return vec4<f32>(mapped, 1.0);
-}
-"#;
-
 // ============================================================================
-// Procedural Luxury 3D Mesh Builders (Beveled Bullion, Cut Gem, Capsule, Sphere, Sky)
+// Procedural 3D Mesh Builders (anim3d::MeshData with outward normals & tangents)
 // ============================================================================
 
-fn push_f32s(out: &mut Vec<u8>, vals: &[f32]) {
-    for &v in vals.iter() {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
-
-fn push_u16s(out: &mut Vec<u8>, vals: &[u16]) {
-    for &v in vals.iter() {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
-
-/// Emits a flat-shaded convex polygon guaranteed to face outward from origin (CCW winding).
-fn push_poly_outward(verts: &mut Vec<u8>, inds: &mut Vec<u8>, pts: &[Vec3]) {
+/// Appends a flat-shaded outward-facing convex polygon to `mesh`.
+fn push_poly_outward(mesh: &mut MeshData, pts: &[Vec3]) {
     if pts.len() < 3 {
         return;
     }
@@ -584,63 +47,129 @@ fn push_poly_outward(verts: &mut Vec<u8>, inds: &mut Vec<u8>, pts: &[Vec3]) {
         n = -n;
     }
 
-    let base = (verts.len() / 32) as u16;
+    // Build an orthonormal UV basis on the polygon plane so normal/ORM textures map cleanly.
+    let ref_axis = if n.y.abs() > 0.85 { Vec3::X } else { Vec3::Y };
+    let u_axis = ref_axis.cross(n).normalize_or_zero();
+    let v_axis = n.cross(u_axis).normalize_or_zero();
+
+    let base = mesh.vertices.len() as u32;
     let count = pts.len();
     for i in 0..count {
         let p = if flip { pts[count - 1 - i] } else { pts[i] };
-        let u = if i == 1 || i == 2 { 1.0 } else { 0.0 };
-        let v = if i >= 2 { 1.0 } else { 0.0 };
-        push_f32s(verts, &[p.x, p.y, p.z, n.x, n.y, n.z, u, v]);
+        let u = p.dot(u_axis) * 0.5 + 0.5;
+        let v = p.dot(v_axis) * 0.5 + 0.5;
+        mesh.vertices.push(Vertex3d {
+            pos: [p.x, p.y, p.z],
+            normal: [n.x, n.y, n.z],
+            tangent: [u_axis.x, u_axis.y, u_axis.z, 1.0],
+            uv: [u, v],
+            color: [1.0, 1.0, 1.0, 1.0],
+        });
     }
     for i in 1..(count - 1) {
-        push_u16s(inds, &[base, base + (i as u16), base + ((i + 1) as u16)]);
+        mesh.indices.push(base);
+        mesh.indices.push(base + (i as u32));
+        mesh.indices.push(base + ((i + 1) as u32));
     }
 }
 
-/// Builds a sharp-edged unit cube (used for the flat arena floor slab).
-fn build_cube_mesh() -> (Vec<u8>, Vec<u8>, u32) {
-    let mut verts: Vec<u8> = Vec::with_capacity(24 * 32);
-    let mut inds: Vec<u8> = Vec::with_capacity(36 * 2);
-
-    let faces: [[Vec3; 4]; 6] = [
-        [Vec3::new(-1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, -1.0), Vec3::new(-1.0, 1.0, -1.0)],
-        [Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, -1.0, -1.0), Vec3::new(1.0, -1.0, 1.0), Vec3::new(-1.0, -1.0, 1.0)],
-        [Vec3::new(-1.0, -1.0, 1.0), Vec3::new(1.0, -1.0, 1.0), Vec3::new(1.0, 1.0, 1.0), Vec3::new(-1.0, 1.0, 1.0)],
-        [Vec3::new(1.0, -1.0, -1.0), Vec3::new(-1.0, -1.0, -1.0), Vec3::new(-1.0, 1.0, -1.0), Vec3::new(1.0, 1.0, -1.0)],
-        [Vec3::new(1.0, -1.0, 1.0), Vec3::new(1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)],
-        [Vec3::new(-1.0, -1.0, -1.0), Vec3::new(-1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, 1.0), Vec3::new(-1.0, 1.0, -1.0)],
-    ];
-    for f in faces.iter() {
-        push_poly_outward(&mut verts, &mut inds, f);
+/// Builds a 64-segment circular obsidian & gold inlay pedestal disc (`radius = 1.0`, `y = 0`).
+fn build_floor_mesh() -> MeshData {
+    let segs = 64u32;
+    let tau = std::f32::consts::TAU;
+    let mut mesh = MeshData::with_capacity((segs + 2) as usize, (segs * 3) as usize);
+    mesh.vertices.push(Vertex3d {
+        pos: [0.0, 0.0, 0.0],
+        normal: [0.0, 1.0, 0.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        uv: [0.5, 0.5],
+        color: [1.0, 1.0, 1.0, 1.0],
+    });
+    for i in 0..=segs {
+        let a = (i as f32) * tau / (segs as f32);
+        let x = a.cos();
+        let z = a.sin();
+        mesh.vertices.push(Vertex3d {
+            pos: [x, 0.0, z],
+            normal: [0.0, 1.0, 0.0],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+            uv: [x * 0.5 + 0.5, z * 0.5 + 0.5],
+            color: [1.0, 1.0, 1.0, 1.0],
+        });
     }
-    let ic = (inds.len() / 2) as u32;
-    (verts, inds, ic)
+    for i in 0..segs {
+        mesh.indices.extend_from_slice(&[0, i + 2, i + 1]);
+    }
+    mesh
 }
 
-/// Builds a 26-face chamfered / beveled precious-metal bullion bar spanning `[-1, 1]^3`.
-/// Real 45-degree chamfer strips around all 12 edges + 8 corner facets catch gleaming specular
-/// light ribbons just like minted 24K gold bullion and CNC-machined titanium!
-fn build_beveled_box_mesh(chamfer: f32) -> (Vec<u8>, Vec<u8>, u32) {
-    let mut verts: Vec<u8> = Vec::new();
-    let mut inds: Vec<u8> = Vec::new();
+/// Builds a 26-face 45°-chamfered bullion bar spanning `[-1, 1]^3`.
+fn build_beveled_box_mesh(chamfer: f32) -> MeshData {
+    let mut mesh = MeshData::new();
     let a = 1.0 - chamfer;
     let b = 1.0;
 
     // 6 main flat faces
-    push_poly_outward(&mut verts, &mut inds, &[Vec3::new(-a, b, a), Vec3::new(a, b, a), Vec3::new(a, b, -a), Vec3::new(-a, b, -a)]);
-    push_poly_outward(&mut verts, &mut inds, &[Vec3::new(-a, -b, -a), Vec3::new(a, -b, -a), Vec3::new(a, -b, a), Vec3::new(-a, -b, a)]);
-    push_poly_outward(&mut verts, &mut inds, &[Vec3::new(-a, -a, b), Vec3::new(a, -a, b), Vec3::new(a, a, b), Vec3::new(-a, a, b)]);
-    push_poly_outward(&mut verts, &mut inds, &[Vec3::new(a, -a, -b), Vec3::new(-a, -a, -b), Vec3::new(-a, a, -b), Vec3::new(a, a, -b)]);
-    push_poly_outward(&mut verts, &mut inds, &[Vec3::new(b, -a, a), Vec3::new(b, -a, -a), Vec3::new(b, a, -a), Vec3::new(b, a, a)]);
-    push_poly_outward(&mut verts, &mut inds, &[Vec3::new(-b, -a, -a), Vec3::new(-b, -a, a), Vec3::new(-b, a, a), Vec3::new(-b, a, -a)]);
+    push_poly_outward(
+        &mut mesh,
+        &[
+            Vec3::new(-a, b, a),
+            Vec3::new(a, b, a),
+            Vec3::new(a, b, -a),
+            Vec3::new(-a, b, -a),
+        ],
+    );
+    push_poly_outward(
+        &mut mesh,
+        &[
+            Vec3::new(-a, -b, -a),
+            Vec3::new(a, -b, -a),
+            Vec3::new(a, -b, a),
+            Vec3::new(-a, -b, a),
+        ],
+    );
+    push_poly_outward(
+        &mut mesh,
+        &[
+            Vec3::new(-a, -a, b),
+            Vec3::new(a, -a, b),
+            Vec3::new(a, a, b),
+            Vec3::new(-a, a, b),
+        ],
+    );
+    push_poly_outward(
+        &mut mesh,
+        &[
+            Vec3::new(a, -a, -b),
+            Vec3::new(-a, -a, -b),
+            Vec3::new(-a, a, -b),
+            Vec3::new(a, a, -b),
+        ],
+    );
+    push_poly_outward(
+        &mut mesh,
+        &[
+            Vec3::new(b, -a, a),
+            Vec3::new(b, -a, -a),
+            Vec3::new(b, a, -a),
+            Vec3::new(b, a, a),
+        ],
+    );
+    push_poly_outward(
+        &mut mesh,
+        &[
+            Vec3::new(-b, -a, -a),
+            Vec3::new(-b, -a, a),
+            Vec3::new(-b, a, a),
+            Vec3::new(-b, a, -a),
+        ],
+    );
 
     // 12 beveled 45-degree edge strips
     for &sy in [-1.0f32, 1.0].iter() {
         for &sz in [-1.0f32, 1.0].iter() {
-            // Edges parallel to X
             push_poly_outward(
-                &mut verts,
-                &mut inds,
+                &mut mesh,
                 &[
                     Vec3::new(-a, sy * b, sz * a),
                     Vec3::new(a, sy * b, sz * a),
@@ -650,10 +179,8 @@ fn build_beveled_box_mesh(chamfer: f32) -> (Vec<u8>, Vec<u8>, u32) {
             );
         }
         for &sx in [-1.0f32, 1.0].iter() {
-            // Edges parallel to Z
             push_poly_outward(
-                &mut verts,
-                &mut inds,
+                &mut mesh,
                 &[
                     Vec3::new(sx * a, sy * b, -a),
                     Vec3::new(sx * a, sy * b, a),
@@ -665,10 +192,8 @@ fn build_beveled_box_mesh(chamfer: f32) -> (Vec<u8>, Vec<u8>, u32) {
     }
     for &sx in [-1.0f32, 1.0].iter() {
         for &sz in [-1.0f32, 1.0].iter() {
-            // Edges parallel to Y
             push_poly_outward(
-                &mut verts,
-                &mut inds,
+                &mut mesh,
                 &[
                     Vec3::new(sx * b, -a, sz * a),
                     Vec3::new(sx * b, a, sz * a),
@@ -684,8 +209,7 @@ fn build_beveled_box_mesh(chamfer: f32) -> (Vec<u8>, Vec<u8>, u32) {
         for &sy in [-1.0f32, 1.0].iter() {
             for &sz in [-1.0f32, 1.0].iter() {
                 push_poly_outward(
-                    &mut verts,
-                    &mut inds,
+                    &mut mesh,
                     &[
                         Vec3::new(sx * b, sy * a, sz * a),
                         Vec3::new(sx * a, sy * b, sz * a),
@@ -696,17 +220,17 @@ fn build_beveled_box_mesh(chamfer: f32) -> (Vec<u8>, Vec<u8>, u32) {
         }
     }
 
-    let ic = (inds.len() / 2) as u32;
-    (verts, inds, ic)
+    mesh.compute_tangents();
+    mesh
 }
 
-/// Returns the 32 convex hull vertices of the canonical octagonal brilliant-cut gemstone (`[-1, 1]^3`).
+/// Returns the 32 convex hull ring vertices of the octagonal brilliant-cut gemstone (`[-1, 1]^3`).
 fn gem_ring_vertices() -> ([Vec3; 8], [Vec3; 8], [Vec3; 8], [Vec3; 8]) {
     let tau = std::f32::consts::TAU;
-    let mut r0 = [Vec3::ZERO; 8]; // Top table (y = +0.90, r = 0.52)
-    let mut r1 = [Vec3::ZERO; 8]; // Upper crown (y = +0.40, r = 0.96, staggered)
-    let mut r2 = [Vec3::ZERO; 8]; // Lower girdle (y = -0.34, r = 0.96)
-    let mut r3 = [Vec3::ZERO; 8]; // Bottom table (y = -0.90, r = 0.44, staggered)
+    let mut r0 = [Vec3::ZERO; 8];
+    let mut r1 = [Vec3::ZERO; 8];
+    let mut r2 = [Vec3::ZERO; 8];
+    let mut r3 = [Vec3::ZERO; 8];
 
     for k in 0..8 {
         let a0 = (k as f32) * tau / 8.0;
@@ -719,124 +243,98 @@ fn gem_ring_vertices() -> ([Vec3; 8], [Vec3; 8], [Vec3; 8], [Vec3; 8]) {
     (r0, r1, r2, r3)
 }
 
-/// Returns a lightweight 12-vertex flat-topped convex hull matching the gemstone silhouette
-/// (nearly 3x faster GJK/EPA support queries while stacking & tumbling cleanly!).
+/// Lightweight 12-vertex flat-topped convex hull matching the gemstone silhouette for physics.
 fn gem_hull_points(scale: Vec3) -> Vec<Vec3> {
     let mut pts = Vec::with_capacity(12);
     let tau = std::f32::consts::TAU;
     for k in 0..4 {
         let a0 = (k as f32) * tau / 4.0;
         let a1 = ((k as f32) + 0.5) * tau / 4.0;
-        pts.push(Vec3::new(a0.cos() * 0.52 * scale.x, 0.90 * scale.y, a0.sin() * 0.52 * scale.z));
-        pts.push(Vec3::new(a1.cos() * 0.96 * scale.x, 0.0, a1.sin() * 0.96 * scale.z));
-        pts.push(Vec3::new(a0.cos() * 0.44 * scale.x, -0.90 * scale.y, a0.sin() * 0.44 * scale.z));
+        pts.push(Vec3::new(
+            a0.cos() * 0.52 * scale.x,
+            0.90 * scale.y,
+            a0.sin() * 0.52 * scale.z,
+        ));
+        pts.push(Vec3::new(
+            a1.cos() * 0.96 * scale.x,
+            0.0,
+            a1.sin() * 0.96 * scale.z,
+        ));
+        pts.push(Vec3::new(
+            a0.cos() * 0.44 * scale.x,
+            -0.90 * scale.y,
+            a0.sin() * 0.44 * scale.z,
+        ));
     }
     pts
 }
 
-/// Builds a 60-facet octagonal brilliant-cut gemstone mesh with razor-sharp flat facet normals.
-fn build_gem_mesh() -> (Vec<u8>, Vec<u8>, u32) {
-    let mut verts: Vec<u8> = Vec::new();
-    let mut inds: Vec<u8> = Vec::new();
+/// Builds a 60-facet octagonal brilliant-cut gemstone mesh with crisp flat facet normals.
+fn build_gem_mesh() -> MeshData {
+    let mut mesh = MeshData::new();
     let (r0, r1, r2, r3) = gem_ring_vertices();
 
-    // Top octagonal table
     let top_c = Vec3::new(0.0, 0.90, 0.0);
     for k in 0..8 {
         let kn = (k + 1) % 8;
-        push_poly_outward(&mut verts, &mut inds, &[top_c, r0[kn], r0[k]]);
+        push_poly_outward(&mut mesh, &[top_c, r0[kn], r0[k]]);
     }
-    // Upper crown staggered star & kite facets (16 crisp triangles)
     for k in 0..8 {
         let kn = (k + 1) % 8;
         let kp = (k + 7) % 8;
-        push_poly_outward(&mut verts, &mut inds, &[r0[k], r0[kn], r1[k]]);
-        push_poly_outward(&mut verts, &mut inds, &[r0[k], r1[k], r1[kp]]);
+        push_poly_outward(&mut mesh, &[r0[k], r0[kn], r1[k]]);
+        push_poly_outward(&mut mesh, &[r0[k], r1[k], r1[kp]]);
     }
-    // Girdle staggered belt facets (16 crisp triangles)
     for k in 0..8 {
         let kn = (k + 1) % 8;
         let kp = (k + 7) % 8;
-        push_poly_outward(&mut verts, &mut inds, &[r1[kp], r1[k], r2[k]]);
-        push_poly_outward(&mut verts, &mut inds, &[r1[k], r2[kn], r2[k]]);
+        push_poly_outward(&mut mesh, &[r1[kp], r1[k], r2[k]]);
+        push_poly_outward(&mut mesh, &[r1[k], r2[kn], r2[k]]);
     }
-    // Lower pavilion staggered facets (16 crisp triangles)
     for k in 0..8 {
         let kn = (k + 1) % 8;
         let kp = (k + 7) % 8;
-        push_poly_outward(&mut verts, &mut inds, &[r2[k], r2[kn], r3[k]]);
-        push_poly_outward(&mut verts, &mut inds, &[r2[k], r3[k], r3[kp]]);
+        push_poly_outward(&mut mesh, &[r2[k], r2[kn], r3[k]]);
+        push_poly_outward(&mut mesh, &[r2[k], r3[k], r3[kp]]);
     }
-    // Bottom flat octagonal culet table
     let bot_c = Vec3::new(0.0, -0.90, 0.0);
     for k in 0..8 {
         let kn = (k + 1) % 8;
-        push_poly_outward(&mut verts, &mut inds, &[bot_c, r3[k], r3[kn]]);
+        push_poly_outward(&mut mesh, &[bot_c, r3[k], r3[kn]]);
     }
 
-    let ic = (inds.len() / 2) as u32;
-    (verts, inds, ic)
+    mesh.compute_tangents();
+    mesh
 }
 
-/// Builds a smooth unit sphere (`inward = true` creates an inside-facing studio sky dome).
-fn build_sphere_mesh(stacks: u32, slices: u32, inward: bool) -> (Vec<u8>, Vec<u8>, u32) {
-    let mut verts: Vec<u8> = Vec::new();
-    let mut inds: Vec<u8> = Vec::new();
-    let pi = std::f32::consts::PI;
-
-    for i in 0..=stacks {
-        let v = (i as f32) / (stacks as f32);
-        let phi = v * pi;
-        let sin_p = phi.sin();
-        let cos_p = phi.cos();
-        for j in 0..=slices {
-            let u = (j as f32) / (slices as f32);
-            let theta = u * pi * 2.0;
-            let x = sin_p * theta.cos();
-            let y = cos_p;
-            let z = sin_p * theta.sin();
-            let ns = if inward { -1.0 } else { 1.0 };
-            push_f32s(&mut verts, &[x, y, z, x * ns, y * ns, z * ns, u, v]);
-        }
-    }
-
-    let stride = (slices + 1) as u16;
-    for i in 0..stacks {
-        for j in 0..slices {
-            let a = (i as u16) * stride + (j as u16);
-            let b = a + stride;
-            if inward {
-                push_u16s(&mut inds, &[a, b, a + 1, b, b + 1, a + 1]);
-            } else {
-                push_u16s(&mut inds, &[a, a + 1, b, b, a + 1, b + 1]);
-            }
-        }
-    }
-    let idx_count = stacks * slices * 6;
-    (verts, inds, idx_count)
-}
-
-/// Builds a smooth machined capsule with canonical `half_height = 0.55`, `radius = 0.45`
-/// (total Y span `[-1.0, 1.0]`, matching `Shape::capsule(0.55 * s, 0.45 * s)` identically!).
-fn build_capsule_mesh(hemi_stacks: u32, slices: u32) -> (Vec<u8>, Vec<u8>, u32) {
-    let mut verts: Vec<u8> = Vec::new();
-    let mut inds: Vec<u8> = Vec::new();
+/// Builds a smooth machined capsule (`half_height = 0.55`, `radius = 0.45`, total Y `[-1, 1]`).
+fn build_capsule_mesh(hemi_stacks: u32, slices: u32) -> MeshData {
+    let mut mesh = MeshData::new();
     let half_h = 0.55f32;
     let rad = 0.45f32;
     let half_pi = std::f32::consts::FRAC_PI_2;
     let tau = std::f32::consts::TAU;
 
-    // Rings: top hemisphere (0..=hemi_stacks) + bottom hemisphere (0..=hemi_stacks)
-    let mut rings: Vec<(f32, f32, f32, f32)> = Vec::new(); // (y, r_ring, ny, nr)
+    let mut rings: Vec<(f32, f32, f32, f32)> = Vec::new();
     for i in 0..=hemi_stacks {
         let t = (i as f32) / (hemi_stacks as f32);
-        let phi = t * half_pi; // 0 (north pole) -> pi/2 (equator)
-        rings.push((half_h + phi.cos() * rad, phi.sin() * rad, phi.cos(), phi.sin()));
+        let phi = t * half_pi;
+        rings.push((
+            half_h + phi.cos() * rad,
+            phi.sin() * rad,
+            phi.cos(),
+            phi.sin(),
+        ));
     }
     for i in 0..=hemi_stacks {
         let t = (i as f32) / (hemi_stacks as f32);
-        let phi = half_pi + t * half_pi; // pi/2 (bottom equator) -> pi (south pole)
-        rings.push((-half_h + phi.cos() * rad, phi.sin() * rad, phi.cos(), phi.sin()));
+        let phi = half_pi + t * half_pi;
+        rings.push((
+            -half_h + phi.cos() * rad,
+            phi.sin() * rad,
+            phi.cos(),
+            phi.sin(),
+        ));
     }
 
     let ring_count = rings.len() as u32;
@@ -847,28 +345,278 @@ fn build_capsule_mesh(hemi_stacks: u32, slices: u32) -> (Vec<u8>, Vec<u8>, u32) 
             let th = u * tau;
             let ct = th.cos();
             let st = th.sin();
-            let x = rr * ct;
-            let z = rr * st;
-            let nx = nr * ct;
-            let nz = nr * st;
-            push_f32s(&mut verts, &[x, ry, z, nx, ny, nz, u, v]);
+            mesh.vertices.push(Vertex3d {
+                pos: [rr * ct, ry, rr * st],
+                normal: [nr * ct, ny, nr * st],
+                tangent: [-st, 0.0, ct, 1.0],
+                uv: [u, v],
+                color: [1.0, 1.0, 1.0, 1.0],
+            });
         }
     }
 
-    let stride = (slices + 1) as u16;
+    let stride = slices + 1;
     for i in 0..(ring_count - 1) {
         for j in 0..slices {
-            let a = (i as u16) * stride + (j as u16);
+            let a = i * stride + j;
             let b = a + stride;
-            push_u16s(&mut inds, &[a, a + 1, b, b, a + 1, b + 1]);
+            mesh.indices
+                .extend_from_slice(&[a, a + 1, b, b, a + 1, b + 1]);
         }
     }
-    let idx_count = (ring_count - 1) * slices * 6;
-    (verts, inds, idx_count)
+    mesh.compute_tangents();
+    mesh
 }
 
 // ============================================================================
-// Luxury Material Palette & Physics Scene State
+// Procedural PBR Texture Generators (Albedo + Normal + glTF ORM)
+// ============================================================================
+
+fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Generates obsidian or pearl-marble pedestal textures `(albedo_srgb, normal, orm)` with
+/// concentric 24K gold & royal sapphire inlay rings and beveled stone tile seams.
+fn gen_pedestal_textures(size: u32, is_light: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let n = (size * size * 4) as usize;
+    let mut albedo = vec![0u8; n];
+    let mut normal = vec![0u8; n];
+    let mut orm = vec![0u8; n];
+    let mut heights = vec![0.5f32; (size * size) as usize];
+
+    let half_extent = 20.0f32;
+    for y in 0..size {
+        for x in 0..size {
+            let u = ((x as f32) + 0.5) / (size as f32);
+            let v = ((y as f32) + 0.5) / (size as f32);
+            let wx = (u * 2.0 - 1.0) * half_extent;
+            let wz = (v * 2.0 - 1.0) * half_extent;
+            let dist = (wx * wx + wz * wz).sqrt();
+
+            // Subtle flowing marble veining
+            let w1 = (wx * 0.48 + (wz * 0.42).cos() * 1.35).sin();
+            let w2 = (wz * 0.54 - wx * 0.34 + w1 * 1.15).sin();
+            let vb = 1.0 - w2.abs();
+            let vein = vb * vb * vb;
+
+            // Sleek large obsidian/marble slabs (3.2m) with whisper-thin beveled seams
+            let tx = (wx * 0.3125).fract().abs();
+            let tz = (wz * 0.3125).fract().abs();
+            let seam_d = tx.min(1.0 - tx).min(tz.min(1.0 - tz));
+            let seam = 1.0 - smoothstep(0.010, 0.026, seam_d);
+
+            // Smooth anti-aliased concentric 24K gold & sapphire pedestal inlay rings
+            let d_r1 = (dist - 3.65).abs();
+            let ring_gold = 1.0 - smoothstep(0.06, 0.20, d_r1);
+            let d_r2 = (dist - 7.40).abs();
+            let ring_saph = 1.0 - smoothstep(0.06, 0.20, d_r2);
+            let d_r3 = (dist - 11.4).abs();
+            let ring_outer = (1.0 - smoothstep(0.05, 0.18, d_r3)) * 0.65;
+
+            let radial = 1.0 - smoothstep(9.5, 19.2, dist);
+
+            // Gentle height field for crisp micro-relief without jagged stair-stepping
+            let h = 0.50 + vein * 0.03 - seam * 0.18 + (ring_gold + ring_saph) * 0.05;
+            heights[(y * size + x) as usize] = h;
+
+            let (mut r, mut g, mut b) = if is_light {
+                (0.78 - vein * 0.06, 0.80 - vein * 0.05, 0.85 - vein * 0.04)
+            } else {
+                let edge_dim = 0.38 + 0.62 * radial;
+                (
+                    (0.038 + vein * 0.042) * edge_dim,
+                    (0.048 + vein * 0.038) * edge_dim,
+                    (0.078 + vein * 0.036) * edge_dim,
+                )
+            };
+
+            // Darken tile seams cleanly
+            let seam_mul = 1.0 - seam * 0.58 * radial;
+            r *= seam_mul;
+            g *= seam_mul;
+            b *= seam_mul;
+
+            // Blend 24K gold & sapphire inlay rings
+            let g_mix = (ring_gold + ring_outer) * radial;
+            let s_mix = ring_saph * radial;
+            r = r * (1.0 - g_mix) + 0.98 * g_mix;
+            g = g * (1.0 - g_mix) + 0.74 * g_mix;
+            b = b * (1.0 - g_mix) + 0.20 * g_mix;
+
+            r = r * (1.0 - s_mix) + 0.18 * s_mix;
+            g = g * (1.0 - s_mix) + 0.58 * s_mix;
+            b = b * (1.0 - s_mix) + 0.98 * s_mix;
+
+            // ORM: R = baked AO, G = roughness, B = metallic
+            let ao = (1.0 - seam * 0.30 * radial).clamp(0.45, 1.0);
+            let rough = (0.16 + (1.0 - vein) * 0.07 + seam * 0.40 * radial
+                - (g_mix + s_mix) * 0.10)
+            .clamp(0.07, 0.70);
+            let metal = (0.08 + g_mix * 0.88 + s_mix * 0.62).clamp(0.0, 0.96);
+
+            let idx = ((y * size + x) * 4) as usize;
+            albedo[idx] = to_u8(r);
+            albedo[idx + 1] = to_u8(g);
+            albedo[idx + 2] = to_u8(b);
+            albedo[idx + 3] = 255;
+
+            orm[idx] = to_u8(ao);
+            orm[idx + 1] = to_u8(rough);
+            orm[idx + 2] = to_u8(metal);
+            orm[idx + 3] = 255;
+        }
+    }
+
+    // Derive tangent-space normal map from height field via central differences
+    let s = size as i32;
+    let strength = 1.35f32;
+    for y in 0..s {
+        for x in 0..s {
+            let xm = ((x - 1).rem_euclid(s)) as usize;
+            let xp = ((x + 1).rem_euclid(s)) as usize;
+            let ym = ((y - 1).rem_euclid(s)) as usize;
+            let yp = ((y + 1).rem_euclid(s)) as usize;
+            let stride = size as usize;
+            let dhx = (heights[(y as usize) * stride + xp] - heights[(y as usize) * stride + xm])
+                * strength;
+            let dhy = (heights[yp * stride + (x as usize)] - heights[ym * stride + (x as usize)])
+                * strength;
+            let nvec = Vec3::new(-dhx, -dhy, 1.0).normalize();
+            let idx = (((y as usize) * stride + (x as usize)) * 4) as usize;
+            normal[idx] = to_u8(nvec.x * 0.5 + 0.5);
+            normal[idx + 1] = to_u8(nvec.y * 0.5 + 0.5);
+            normal[idx + 2] = to_u8(nvec.z * 0.5 + 0.5);
+            normal[idx + 3] = 255;
+        }
+    }
+
+    (albedo, normal, orm)
+}
+
+/// Generates brushed Damascus forged-titanium textures `(albedo, normal, orm)`.
+fn gen_damascus_textures(size: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let n = (size * size * 4) as usize;
+    let mut albedo = vec![0u8; n];
+    let mut normal = vec![0u8; n];
+    let mut orm = vec![0u8; n];
+    let mut heights = vec![0.5f32; (size * size) as usize];
+    let tau = std::f32::consts::TAU;
+
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32) / (size as f32);
+            let v = (y as f32) / (size as f32);
+            let wave = (u * tau * 3.0 + (v * tau * 2.0 + (u * tau).sin() * 1.4).sin() * 1.6).sin()
+                * 0.5
+                + 0.5;
+            let brush = ((v * tau * 24.0).sin() * 0.5 + 0.5) * 0.14;
+            let h = wave * 0.7 + brush;
+            heights[(y * size + x) as usize] = h;
+
+            let shade = 0.50 + wave * 0.24 + brush * 0.2;
+            let idx = ((y * size + x) * 4) as usize;
+            albedo[idx] = to_u8(shade * 0.84);
+            albedo[idx + 1] = to_u8(shade * 0.90);
+            albedo[idx + 2] = to_u8(shade * 1.04);
+            albedo[idx + 3] = 255;
+
+            orm[idx] = to_u8(0.90 + wave * 0.10);
+            orm[idx + 1] = to_u8(0.14 + (1.0 - wave) * 0.14);
+            orm[idx + 2] = to_u8(0.88 + wave * 0.10);
+            orm[idx + 3] = 255;
+        }
+    }
+
+    let s = size as i32;
+    let stride = size as usize;
+    for y in 0..s {
+        for x in 0..s {
+            let xm = ((x - 1).rem_euclid(s)) as usize;
+            let xp = ((x + 1).rem_euclid(s)) as usize;
+            let ym = ((y - 1).rem_euclid(s)) as usize;
+            let yp = ((y + 1).rem_euclid(s)) as usize;
+            let dhx =
+                (heights[(y as usize) * stride + xp] - heights[(y as usize) * stride + xm]) * 1.4;
+            let dhy =
+                (heights[yp * stride + (x as usize)] - heights[ym * stride + (x as usize)]) * 1.4;
+            let nvec = Vec3::new(-dhx, -dhy, 1.0).normalize();
+            let idx = (((y as usize) * stride + (x as usize)) * 4) as usize;
+            normal[idx] = to_u8(nvec.x * 0.5 + 0.5);
+            normal[idx + 1] = to_u8(nvec.y * 0.5 + 0.5);
+            normal[idx + 2] = to_u8(nvec.z * 0.5 + 0.5);
+            normal[idx + 3] = 255;
+        }
+    }
+
+    (albedo, normal, orm)
+}
+
+/// Generates volcanic obsidian crust + glowing molten magma fissure textures `(albedo, normal,
+/// orm)`.
+fn gen_magma_textures(size: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let n = (size * size * 4) as usize;
+    let mut albedo = vec![0u8; n];
+    let mut normal = vec![0u8; n];
+    let mut orm = vec![0u8; n];
+    let mut heights = vec![0.5f32; (size * size) as usize];
+    let tau = std::f32::consts::TAU;
+
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32) / (size as f32);
+            let v = (y as f32) / (size as f32);
+            let f1 = (u * tau * 2.0 + (v * tau * 2.0).cos() * 1.3).sin();
+            let f2 = (v * tau * 3.0 - (u * tau * 2.0).sin() * 1.5 + f1 * 0.9).sin();
+            let ridge = 1.0 - f2.abs();
+            let crack = smoothstep(0.68, 0.96, ridge);
+            let crust = 1.0 - crack;
+            heights[(y * size + x) as usize] = crust * 0.8 + 0.1;
+
+            let idx = ((y * size + x) * 4) as usize;
+            albedo[idx] = to_u8(0.06 * crust + 1.0 * crack);
+            albedo[idx + 1] = to_u8(0.05 * crust + 0.42 * crack);
+            albedo[idx + 2] = to_u8(0.07 * crust + 0.08 * crack);
+            albedo[idx + 3] = 255;
+
+            orm[idx] = to_u8(0.75 + 0.25 * crack);
+            orm[idx + 1] = to_u8(0.16 * crust + 0.55 * crack);
+            orm[idx + 2] = to_u8(0.35 * crust);
+            orm[idx + 3] = 255;
+        }
+    }
+
+    let s = size as i32;
+    let stride = size as usize;
+    for y in 0..s {
+        for x in 0..s {
+            let xm = ((x - 1).rem_euclid(s)) as usize;
+            let xp = ((x + 1).rem_euclid(s)) as usize;
+            let ym = ((y - 1).rem_euclid(s)) as usize;
+            let yp = ((y + 1).rem_euclid(s)) as usize;
+            let dhx =
+                (heights[(y as usize) * stride + xp] - heights[(y as usize) * stride + xm]) * 2.2;
+            let dhy =
+                (heights[yp * stride + (x as usize)] - heights[ym * stride + (x as usize)]) * 2.2;
+            let nvec = Vec3::new(-dhx, -dhy, 1.0).normalize();
+            let idx = (((y as usize) * stride + (x as usize)) * 4) as usize;
+            normal[idx] = to_u8(nvec.x * 0.5 + 0.5);
+            normal[idx + 1] = to_u8(nvec.y * 0.5 + 0.5);
+            normal[idx + 2] = to_u8(nvec.z * 0.5 + 0.5);
+            normal[idx + 3] = 255;
+        }
+    }
+
+    (albedo, normal, orm)
+}
+
+// ============================================================================
+// Material Palette & Physics Scene State
 // ============================================================================
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -879,116 +627,105 @@ enum MeshKind {
     Capsule,
 }
 
-#[derive(Copy, Clone)]
-struct MatSpec {
-    mat_id: f32,       // 0=MirrorMetal, 1=DamascusTitanium, 2=PreciousGem, 3=Magma
-    color: [f32; 4],   // rgb = albedo/tint, a = roughness
-    glow: f32,
-    floor_caustic: [f32; 4], // rgb = caustic/reflection tint on obsidian floor, a = strength
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum MatKind {
+    Gold24k,
+    RoseGold,
+    Platinum,
+    Damascus,
+    Ruby,
+    Emerald,
+    Sapphire,
+    Amethyst,
+    Diamond,
+    Magma,
 }
 
-fn mat_gold_24k() -> MatSpec {
-    MatSpec {
-        mat_id: 0.0,
-        color: [1.00, 0.72, 0.18, 0.075],
-        glow: 0.18,
-        floor_caustic: [1.0, 0.70, 0.16, 0.34],
+impl MatKind {
+    fn light_spec(self) -> Option<([f32; 3], f32, f32)> {
+        match self {
+            MatKind::Magma => Some(([1.0, 0.42, 0.08], 14.0, 8.5)),
+            MatKind::Ruby => Some(([1.0, 0.08, 0.20], 6.5, 5.5)),
+            MatKind::Emerald => Some(([0.06, 0.95, 0.38], 6.0, 5.5)),
+            MatKind::Sapphire => Some(([0.10, 0.42, 1.0], 6.5, 5.5)),
+            MatKind::Amethyst => Some(([0.68, 0.16, 1.0], 6.0, 5.5)),
+            MatKind::Diamond => Some(([0.84, 0.94, 1.0], 7.5, 6.2)),
+            _ => None,
+        }
     }
-}
 
-fn mat_rose_gold() -> MatSpec {
-    MatSpec {
-        mat_id: 0.0,
-        color: [0.96, 0.56, 0.44, 0.065],
-        glow: 0.14,
-        floor_caustic: [0.98, 0.52, 0.38, 0.30],
-    }
-}
-
-fn mat_platinum() -> MatSpec {
-    MatSpec {
-        mat_id: 0.0,
-        color: [0.88, 0.92, 0.98, 0.055],
-        glow: 0.10,
-        floor_caustic: [0.76, 0.86, 1.0, 0.24],
-    }
-}
-
-fn mat_damascus() -> MatSpec {
-    MatSpec {
-        mat_id: 1.0,
-        color: [0.46, 0.52, 0.62, 0.15],
-        glow: 0.02,
-        floor_caustic: [0.30, 0.42, 0.58, 0.06],
-    }
-}
-
-fn mat_ruby() -> MatSpec {
-    MatSpec {
-        mat_id: 2.0,
-        color: [0.96, 0.03, 0.14, 0.025],
-        glow: 0.32,
-        floor_caustic: [1.0, 0.06, 0.18, 0.92],
-    }
-}
-
-fn mat_emerald() -> MatSpec {
-    MatSpec {
-        mat_id: 2.0,
-        color: [0.02, 0.82, 0.32, 0.025],
-        glow: 0.30,
-        floor_caustic: [0.04, 0.92, 0.38, 0.88],
-    }
-}
-
-fn mat_sapphire() -> MatSpec {
-    MatSpec {
-        mat_id: 2.0,
-        color: [0.04, 0.28, 0.98, 0.025],
-        glow: 0.30,
-        floor_caustic: [0.08, 0.42, 1.0, 0.90],
-    }
-}
-
-fn mat_amethyst() -> MatSpec {
-    MatSpec {
-        mat_id: 2.0,
-        color: [0.58, 0.06, 0.96, 0.025],
-        glow: 0.30,
-        floor_caustic: [0.68, 0.14, 1.0, 0.85],
-    }
-}
-
-fn mat_diamond() -> MatSpec {
-    MatSpec {
-        mat_id: 2.0,
-        color: [0.86, 0.95, 1.00, 0.02],
-        glow: 0.45,
-        floor_caustic: [0.84, 0.94, 1.0, 0.85],
-    }
-}
-
-fn mat_magma() -> MatSpec {
-    MatSpec {
-        mat_id: 3.0,
-        color: [1.0, 0.46, 0.10, 0.14],
-        glow: 1.0,
-        floor_caustic: [1.0, 0.45, 0.08, 1.25],
+    fn velocity_emissive(self) -> [f32; 3] {
+        match self {
+            MatKind::Magma => [2.2, 0.65, 0.10],
+            MatKind::Ruby => [0.85, 0.04, 0.14],
+            MatKind::Emerald => [0.04, 0.78, 0.28],
+            MatKind::Sapphire => [0.08, 0.30, 0.95],
+            MatKind::Amethyst => [0.55, 0.10, 0.92],
+            MatKind::Diamond => [0.75, 0.88, 1.0],
+            MatKind::Gold24k => [0.45, 0.30, 0.06],
+            MatKind::RoseGold => [0.40, 0.20, 0.14],
+            MatKind::Platinum => [0.28, 0.32, 0.40],
+            MatKind::Damascus => [0.14, 0.18, 0.24],
+        }
     }
 }
 
 struct VisualBody {
     handle: BodyHandle,
     mesh: MeshKind,
+    mat: MatKind,
     scale: Vec3,
-    bound_radius: f32,
-    spec: MatSpec,
 }
 
-struct MeshGpu {
-    vb: Buffer,
-    ib: Buffer,
-    icount: u32,
+struct MaterialBank {
+    floor_dark: MaterialHandle,
+    floor_light: MaterialHandle,
+    gold_24k: MaterialHandle,
+    rose_gold: MaterialHandle,
+    platinum: MaterialHandle,
+    damascus: MaterialHandle,
+    ruby: MaterialHandle,
+    emerald: MaterialHandle,
+    sapphire: MaterialHandle,
+    amethyst: MaterialHandle,
+    diamond: MaterialHandle,
+    magma: MaterialHandle,
+}
+
+impl MaterialBank {
+    fn get(&self, kind: MatKind) -> MaterialHandle {
+        match kind {
+            MatKind::Gold24k => self.gold_24k,
+            MatKind::RoseGold => self.rose_gold,
+            MatKind::Platinum => self.platinum,
+            MatKind::Damascus => self.damascus,
+            MatKind::Ruby => self.ruby,
+            MatKind::Emerald => self.emerald,
+            MatKind::Sapphire => self.sapphire,
+            MatKind::Amethyst => self.amethyst,
+            MatKind::Diamond => self.diamond,
+            MatKind::Magma => self.magma,
+        }
+    }
+}
+
+struct MeshBank {
+    floor: MeshHandle,
+    bevel: MeshHandle,
+    sphere: MeshHandle,
+    gem: MeshHandle,
+    capsule: MeshHandle,
+}
+
+impl MeshBank {
+    fn get(&self, kind: MeshKind) -> MeshHandle {
+        match kind {
+            MeshKind::BevelBox => self.bevel,
+            MeshKind::Sphere => self.sphere,
+            MeshKind::Gem => self.gem,
+            MeshKind::Capsule => self.capsule,
+        }
+    }
 }
 
 struct GpuState {
@@ -996,19 +733,9 @@ struct GpuState {
     queue: Queue,
     surface: Surface,
     format: TextureFormat,
-    pipeline: RenderPipeline,
-    cam_buf: Buffer,
-    cam_bg: BindGroup,
-    floor_mesh: MeshGpu,
-    bevel_mesh: MeshGpu,
-    sphere_mesh: MeshGpu,
-    gem_mesh: MeshGpu,
-    capsule_mesh: MeshGpu,
-    sky_mesh: MeshGpu,
-    inst_buf: Buffer,
-    inst_cap: usize,
-    depth_tex: Texture,
-    depth_view: TextureView,
+    renderer: Render3d,
+    meshes: MeshBank,
+    mats: MaterialBank,
     cfg_w: u32,
     cfg_h: u32,
 }
@@ -1028,7 +755,7 @@ impl Rng {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         let bits = ((self.state >> 40) as u32) & 0x00FF_FFFF;
-        (bits as f32) / (16777216.0f32)
+        (bits as f32) / 16777216.0f32
     }
 }
 
@@ -1037,6 +764,7 @@ struct Physics3dState {
     bodies: Vec<VisualBody>,
     gpu: Option<GpuState>,
     scene_id: i32,
+    render_style: i32, // 0 = HDR PBR + Studio IBL, 1 = Stylized Cel-Shaded + Ink Outlines
     is_light: bool,
     time: f32,
     yaw: f32,
@@ -1047,43 +775,49 @@ struct Physics3dState {
     target_dist: f32,
     auto_orbit_pause: f32,
     launch_seq: u32,
-    last_view_proj: Mat4,
-    last_cam_pos: Vec3,
+    last_camera: Camera3d,
     last_aspect: f32,
     rng: Rng,
-    inst_bytes: Vec<u8>,
-    ubo_bytes: Vec<u8>,
+    scene: Scene3d,
     last_err: String,
 }
 
 const MAX_BODIES: usize = 96;
-const MAX_CASTERS: usize = 12;
-// UBO size: 64 (mat4) + 16 (cam_pos_time) + 16 (theme_params) + 12*16 (casters) + 12*16 (caster_col) = 480 bytes
-const UBO_BYTES: usize = 96 + MAX_CASTERS * 32;
+const MAX_DYNAMIC_LIGHTS: usize = 16;
 
 impl Physics3dState {
     fn new() -> Physics3dState {
+        let cam = Camera3d {
+            target: Vec3::new(0.0, 1.85, 0.0),
+            distance: 12.8,
+            pitch_rad: 0.37,
+            yaw_rad: 0.58,
+            near: 0.25,
+            far: 95.0,
+            mode: CameraMode::Perspective {
+                fov_y_rad: 42.0f32.to_radians(),
+            },
+        };
         let mut s = Physics3dState {
             world: World::with_gravity(Vec3::new(0.0, -11.5, 0.0)),
             bodies: Vec::new(),
             gpu: None,
             scene_id: 0,
+            render_style: 0,
             is_light: false,
             time: 0.0,
             yaw: 0.58,
-            pitch: 0.39,
-            dist: 13.2,
+            pitch: 0.37,
+            dist: 12.8,
             target_yaw: 0.58,
-            target_pitch: 0.39,
-            target_dist: 13.2,
+            target_pitch: 0.37,
+            target_dist: 12.8,
             auto_orbit_pause: 0.0,
             launch_seq: 0,
-            last_view_proj: Mat4::IDENTITY,
-            last_cam_pos: Vec3::new(8.0, 6.0, 10.0),
+            last_camera: cam,
             last_aspect: 16.0 / 9.0,
             rng: Rng::new(0xFE26_0026_1538),
-            inst_bytes: Vec::with_capacity((MAX_BODIES + 8) * 64),
-            ubo_bytes: Vec::with_capacity(UBO_BYTES),
+            scene: Scene3d::new(cam),
             last_err: String::new(),
         };
         s.load_scene(0);
@@ -1106,7 +840,7 @@ impl Physics3dState {
         pos: Vec3,
         rot: Quat,
         half: Vec3,
-        spec: MatSpec,
+        mat_kind: MatKind,
         mat: Material,
     ) -> BodyHandle {
         let h = self.world.add_body(
@@ -1123,9 +857,8 @@ impl Physics3dState {
         self.bodies.push(VisualBody {
             handle: h,
             mesh: MeshKind::BevelBox,
+            mat: mat_kind,
             scale: half,
-            bound_radius: half.length() * 0.78,
-            spec,
         });
         h
     }
@@ -1135,7 +868,7 @@ impl Physics3dState {
         pos: Vec3,
         radius: f32,
         vel: Vec3,
-        spec: MatSpec,
+        mat_kind: MatKind,
         density: f32,
     ) -> BodyHandle {
         let h = self.world.add_body(
@@ -1154,9 +887,8 @@ impl Physics3dState {
         self.bodies.push(VisualBody {
             handle: h,
             mesh: MeshKind::Sphere,
+            mat: mat_kind,
             scale: Vec3::splat(radius),
-            bound_radius: radius,
-            spec,
         });
         h
     }
@@ -1167,7 +899,7 @@ impl Physics3dState {
         rot: Quat,
         scale: Vec3,
         vel: Vec3,
-        spec: MatSpec,
+        mat_kind: MatKind,
         density: f32,
     ) -> BodyHandle {
         let h = self.world.add_body(
@@ -1189,9 +921,8 @@ impl Physics3dState {
         self.bodies.push(VisualBody {
             handle: h,
             mesh: MeshKind::Gem,
+            mat: mat_kind,
             scale,
-            bound_radius: scale.x.max(scale.y).max(scale.z) * 0.92,
-            spec,
         });
         h
     }
@@ -1201,7 +932,7 @@ impl Physics3dState {
         pos: Vec3,
         rot: Quat,
         scale: f32,
-        spec: MatSpec,
+        mat_kind: MatKind,
         mat: Material,
     ) -> BodyHandle {
         let h = self.world.add_body(
@@ -1218,9 +949,8 @@ impl Physics3dState {
         self.bodies.push(VisualBody {
             handle: h,
             mesh: MeshKind::Capsule,
+            mat: mat_kind,
             scale: Vec3::splat(scale),
-            bound_radius: scale * 0.85,
-            spec,
         });
         h
     }
@@ -1231,23 +961,20 @@ impl Physics3dState {
         self.bodies.clear();
         self.add_floor();
 
-        let gold = mat_gold_24k();
-        let rose = mat_rose_gold();
-        let plat = mat_platinum();
-        let damascus = mat_damascus();
-        let ruby = mat_ruby();
-        let emerald = mat_emerald();
-        let sapphire = mat_sapphire();
-        let amethyst = mat_amethyst();
-        let diamond = mat_diamond();
-        let magma = mat_magma();
-
         match scene_id {
             1 => {
-                // Scene 1: Jewel & Bullion Domino Spiral (Sapphire/Emerald/Ruby slabs + 24K Gold!)
+                // Scene 1: Jewel & Bullion Domino Spiral
                 let n = 22usize;
                 let mat = Material::new(0.55, 0.18, 1.3);
-                let jewel_cycle = [sapphire, gold, emerald, plat, ruby, rose, amethyst];
+                let jewel_cycle = [
+                    MatKind::Sapphire,
+                    MatKind::Gold24k,
+                    MatKind::Emerald,
+                    MatKind::Platinum,
+                    MatKind::Ruby,
+                    MatKind::RoseGold,
+                    MatKind::Amethyst,
+                ];
                 for i in 0..n {
                     let t = (i as f32) / ((n - 1) as f32);
                     let ang = t * 4.4 - 0.5;
@@ -1257,21 +984,19 @@ impl Physics3dState {
                     let dx = -ang.sin() * r + ang.cos() * 0.95;
                     let dz = ang.cos() * r + ang.sin() * 0.95;
                     let yaw = dx.atan2(dz);
-                    let spec = jewel_cycle[i % jewel_cycle.len()];
                     self.spawn_bullion(
                         Vec3::new(x, 0.94, z),
                         Quat::from_axis_angle(Vec3::Y, yaw),
                         Vec3::new(0.44, 0.94, 0.12),
-                        spec,
+                        jewel_cycle[i % jewel_cycle.len()],
                         mat,
                     );
                 }
-                // Central 24K Gold pedestal crowned with a giant Brilliant-Cut Imperial Diamond!
                 self.spawn_bullion(
                     Vec3::new(0.0, 0.85, 0.0),
                     Quat::IDENTITY,
                     Vec3::new(0.62, 0.85, 0.62),
-                    gold,
+                    MatKind::Gold24k,
                     Material::new(0.6, 0.2, 2.2),
                 );
                 self.spawn_gem(
@@ -1279,10 +1004,9 @@ impl Physics3dState {
                     Quat::from_axis_angle(Vec3::Y, 0.35),
                     Vec3::new(0.76, 0.72, 0.76),
                     Vec3::ZERO,
-                    diamond,
+                    MatKind::Diamond,
                     1.6,
                 );
-                // Blazing Volcanic Magma striker orb aimed at the outer domino!
                 let start_ang: f32 = 4.4 - 0.5;
                 let sr: f32 = 1.65 + 4.2;
                 let sx = start_ang.cos() * sr;
@@ -1293,14 +1017,14 @@ impl Physics3dState {
                     Vec3::new(sx + tx * 2.1, 0.64, sz + tz * 2.1),
                     0.58,
                     Vec3::new(-tx * 8.8, 0.0, -tz * 8.8),
-                    magma,
+                    MatKind::Magma,
                     3.4,
                 );
                 self.target_pitch = 0.54;
                 self.target_dist = 14.8;
             }
             2 => {
-                // Scene 2: Royal 24K Gold Forge Hammer sweeping Gems, Capsules & Bullion!
+                // Scene 2: Royal 24K Gold Forge Hammer
                 let pillar = self
                     .world
                     .add_body(RigidBody::static_body().with_position(Vec3::new(0.0, 1.05, 0.0)));
@@ -1312,9 +1036,8 @@ impl Physics3dState {
                 self.bodies.push(VisualBody {
                     handle: pillar,
                     mesh: MeshKind::BevelBox,
+                    mat: MatKind::Damascus,
                     scale: Vec3::new(0.54, 1.05, 0.54),
-                    bound_radius: 0.9,
-                    spec: damascus,
                 });
 
                 let arm = self.world.add_body(
@@ -1329,32 +1052,49 @@ impl Physics3dState {
                         .with_material(Material::new(0.3, 0.55, 8.5)),
                 );
                 let _ = self.world.add_joint(
-                    Joint::revolute(pillar, arm, Vec3::new(0.0, 0.13, 0.0), Vec3::ZERO, Vec3::Y, Vec3::Y)
-                        .with_motor(JointMotor::new(2.5, 240.0)),
+                    Joint::revolute(
+                        pillar,
+                        arm,
+                        Vec3::new(0.0, 0.13, 0.0),
+                        Vec3::ZERO,
+                        Vec3::Y,
+                        Vec3::Y,
+                    )
+                    .with_motor(JointMotor::new(2.5, 240.0)),
                 );
                 self.bodies.push(VisualBody {
                     handle: arm,
                     mesh: MeshKind::BevelBox,
+                    mat: MatKind::Gold24k,
                     scale: Vec3::new(3.85, 0.34, 0.38),
-                    bound_radius: 1.8,
-                    spec: gold,
                 });
 
-                // Ceremonial treasure ring around the spinning 24K Gold hammer
                 let mat = Material::new(0.55, 0.35, 1.15);
-                let gems = [ruby, emerald, sapphire, amethyst, diamond, ruby, emerald, sapphire];
+                let gems = [
+                    MatKind::Ruby,
+                    MatKind::Emerald,
+                    MatKind::Sapphire,
+                    MatKind::Amethyst,
+                    MatKind::Diamond,
+                    MatKind::Ruby,
+                    MatKind::Emerald,
+                    MatKind::Sapphire,
+                ];
                 for k in 0..8 {
                     let a = (k as f32) * std::f32::consts::TAU / 8.0 + 0.35;
                     let r = 2.85;
                     let cx = a.cos() * r;
                     let cz = a.sin() * r;
                     if k % 2 == 0 {
-                        // Machined Platinum / Rose Gold Capsule topped with a Cut Gemstone!
                         self.spawn_capsule(
                             Vec3::new(cx, 0.72, cz),
                             Quat::IDENTITY,
                             0.72,
-                            if k % 4 == 0 { plat } else { rose },
+                            if k % 4 == 0 {
+                                MatKind::Platinum
+                            } else {
+                                MatKind::RoseGold
+                            },
                             mat,
                         );
                         self.spawn_gem(
@@ -1366,12 +1106,15 @@ impl Physics3dState {
                             1.3,
                         );
                     } else {
-                        // Chamfered Bullion Stack + Cut Gem or Molten Orb
                         self.spawn_bullion(
                             Vec3::new(cx, 0.45, cz),
                             Quat::from_axis_angle(Vec3::Y, -a),
                             Vec3::new(0.46, 0.45, 0.46),
-                            if k % 3 == 0 { gold } else { damascus },
+                            if k % 3 == 0 {
+                                MatKind::Gold24k
+                            } else {
+                                MatKind::Damascus
+                            },
                             mat,
                         );
                         self.spawn_gem(
@@ -1387,7 +1130,7 @@ impl Physics3dState {
                                 Vec3::new(cx, 2.52, cz),
                                 0.40,
                                 Vec3::ZERO,
-                                magma,
+                                MatKind::Magma,
                                 1.4,
                             );
                         }
@@ -1397,9 +1140,7 @@ impl Physics3dState {
                 self.target_dist = 14.2;
             }
             _ => {
-                // Scene 0: Royal Bullion & Gemstone Treasury Tower!
-                // Alternating 24K Mirror Gold, Brushed Damascus Titanium, Platinum & Rose Gold bars,
-                // crowned with a giant Brilliant-Cut Crimson Ruby & surrounded by Cut Jewels!
+                // Scene 0: Royal Bullion & Gemstone Treasury Tower
                 let mat = Material::new(0.64, 0.14, 1.45);
                 let layers = 6usize;
                 for layer in 0..layers {
@@ -1417,69 +1158,67 @@ impl Physics3dState {
                         } else {
                             Vec3::new(0.0, y, off)
                         };
-                        let spec = if layer == layers - 1 {
-                            gold
+                        let mk = if layer == layers - 1 {
+                            MatKind::Gold24k
                         } else if layer % 2 == 0 {
-                            if slot == 1 { gold } else { damascus }
+                            if slot == 1 {
+                                MatKind::Gold24k
+                            } else {
+                                MatKind::Damascus
+                            }
                         } else if slot == 1 {
-                            rose
+                            MatKind::RoseGold
                         } else {
-                            plat
+                            MatKind::Platinum
                         };
-                        self.spawn_bullion(pos, rot, Vec3::new(1.26, 0.33, 0.39), spec, mat);
+                        self.spawn_bullion(pos, rot, Vec3::new(1.26, 0.33, 0.39), mk, mat);
                     }
                 }
-                // Hero Crown Jewel: Giant Brilliant-Cut Crimson Ruby perched atop the golden tower!
                 let crown_y = 0.34 + (layers as f32) * 0.685 + 0.54;
                 self.spawn_gem(
                     Vec3::new(0.0, crown_y, 0.0),
                     Quat::from_axis_angle(Vec3::Y, 0.4),
                     Vec3::new(0.92, 0.86, 0.92),
                     Vec3::ZERO,
-                    ruby,
+                    MatKind::Ruby,
                     1.6,
                 );
-
-                // Foreground & Flanking Luxury Showcase Pieces (Distinct Shapes + Materials!)
-                // Front-left: Royal Cut Sapphire Crystal + Machined Rose Gold Capsule
                 self.spawn_gem(
                     Vec3::new(-2.85, 0.72, 1.95),
                     Quat::from_axis_angle(Vec3::Y, 0.55),
                     Vec3::new(0.76, 0.72, 0.76),
                     Vec3::ZERO,
-                    sapphire,
+                    MatKind::Sapphire,
                     1.6,
                 );
                 self.spawn_capsule(
                     Vec3::new(-3.45, 0.82, -0.85),
                     Quat::IDENTITY,
                     0.82,
-                    rose,
+                    MatKind::RoseGold,
                     mat,
                 );
-                // Front-right: Brilliant-Cut Emerald + Liquid Platinum Mirror Sphere
                 self.spawn_gem(
                     Vec3::new(2.90, 0.74, 1.65),
                     Quat::from_axis_angle(Vec3::Y, -0.45),
                     Vec3::new(0.78, 0.74, 0.78),
                     Vec3::ZERO,
-                    emerald,
+                    MatKind::Emerald,
                     1.6,
                 );
                 self.spawn_sphere(
                     Vec3::new(3.35, 0.56, -1.25),
                     0.56,
                     Vec3::ZERO,
-                    plat,
+                    MatKind::Platinum,
                     2.2,
                 );
-                // Rear accents: Cut Imperial Diamond + Cut Amethyst + Volcanic Magma Orb
                 self.spawn_gem(
                     Vec3::new(1.55, 0.68, -2.75),
                     Quat::from_axis_angle(Vec3::Y, 0.8),
                     Vec3::new(0.72, 0.68, 0.72),
                     Vec3::ZERO,
-                    diamond,
+                    MatKind::Diamond,
                     1.6,
                 );
                 self.spawn_gem(
@@ -1487,17 +1226,16 @@ impl Physics3dState {
                     Quat::from_axis_angle(Vec3::Y, -0.7),
                     Vec3::new(0.70, 0.66, 0.70),
                     Vec3::ZERO,
-                    amethyst,
+                    MatKind::Amethyst,
                     1.6,
                 );
                 self.spawn_sphere(
                     Vec3::new(0.0, 0.56, 3.05),
                     0.55,
                     Vec3::ZERO,
-                    magma,
+                    MatKind::Magma,
                     2.4,
                 );
-
                 self.target_pitch = 0.37;
                 self.target_dist = 12.8;
             }
@@ -1518,8 +1256,19 @@ impl Physics3dState {
 
     fn drop_rain(&mut self) {
         self.trim_old_bodies();
-        let gems = [mat_ruby(), mat_emerald(), mat_sapphire(), mat_amethyst(), mat_diamond()];
-        let metals = [mat_gold_24k(), mat_rose_gold(), mat_platinum(), mat_damascus()];
+        let gems = [
+            MatKind::Ruby,
+            MatKind::Emerald,
+            MatKind::Sapphire,
+            MatKind::Amethyst,
+            MatKind::Diamond,
+        ];
+        let metals = [
+            MatKind::Gold24k,
+            MatKind::RoseGold,
+            MatKind::Platinum,
+            MatKind::Damascus,
+        ];
         let mat = Material::new(0.55, 0.32, 1.4);
 
         for i in 0..8 {
@@ -1564,17 +1313,25 @@ impl Physics3dState {
                         Vec3::new(rx, ry, rz),
                         rot,
                         0.66,
-                        if i == 2 { mat_rose_gold() } else { mat_platinum() },
+                        if i == 2 {
+                            MatKind::RoseGold
+                        } else {
+                            MatKind::Platinum
+                        },
                         mat,
                     );
                 }
                 _ => {
-                    let spec = if i == 7 { mat_magma() } else { mat_gold_24k() };
+                    let mk = if i == 7 {
+                        MatKind::Magma
+                    } else {
+                        MatKind::Gold24k
+                    };
                     self.spawn_sphere(
                         Vec3::new(rx, ry, rz),
                         0.48,
                         Vec3::new(0.0, -3.0, 0.0),
-                        spec,
+                        mk,
                         2.0,
                     );
                 }
@@ -1601,13 +1358,19 @@ impl Physics3dState {
 
     fn launch_at(&mut self, ndc_x: f32, ndc_y: f32) {
         self.trim_old_bodies();
-        let inv_vp = self.last_view_proj.inverse();
+        let vp = self.last_camera.view_proj(self.last_aspect);
+        let inv_vp = vp.inverse();
         let near_h = inv_vp.mul_vec4(Vec4::new(ndc_x, ndc_y, 0.0, 1.0));
         let far_h = inv_vp.mul_vec4(Vec4::new(ndc_x, ndc_y, 1.0, 1.0));
+        let cam_pos = self.last_camera.eye_position();
         let near_p = if near_h.w.abs() > 1e-5 {
-            Vec3::new(near_h.x / near_h.w, near_h.y / near_h.w, near_h.z / near_h.w)
+            Vec3::new(
+                near_h.x / near_h.w,
+                near_h.y / near_h.w,
+                near_h.z / near_h.w,
+            )
         } else {
-            self.last_cam_pos
+            cam_pos
         };
         let far_p = if far_h.w.abs() > 1e-5 {
             Vec3::new(far_h.x / far_h.w, far_h.y / far_h.w, far_h.z / far_h.w)
@@ -1618,14 +1381,14 @@ impl Physics3dState {
         let dir = if dir.length_squared() > 0.1 {
             dir
         } else {
-            (Vec3::new(0.0, 1.8, 0.0) - self.last_cam_pos).normalize()
+            (Vec3::new(0.0, 1.8, 0.0) - cam_pos).normalize()
         };
-        let spawn_pos = self.last_cam_pos + dir * 1.6;
+        let spawn_pos = cam_pos + dir * 1.6;
         let vel = dir * 24.0 + Vec3::new(0.0, 1.4, 0.0);
 
         match self.launch_seq % 3 {
             0 => {
-                self.spawn_sphere(spawn_pos, 0.56, vel, mat_magma(), 3.8);
+                self.spawn_sphere(spawn_pos, 0.56, vel, MatKind::Magma, 3.8);
             }
             1 => {
                 self.spawn_gem(
@@ -1633,62 +1396,43 @@ impl Physics3dState {
                     Quat::from_axis_angle(Vec3::new(0.6, 0.8, 0.2).normalize(), 0.7),
                     Vec3::new(0.66, 0.62, 0.66),
                     vel,
-                    mat_diamond(),
+                    MatKind::Diamond,
                     3.5,
                 );
             }
             _ => {
-                self.spawn_sphere(spawn_pos, 0.54, vel, mat_gold_24k(), 4.0);
+                self.spawn_sphere(spawn_pos, 0.54, vel, MatKind::Gold24k, 4.0);
             }
         }
         self.launch_seq = self.launch_seq.wrapping_add(1);
     }
 
-    fn create_depth(device: &Device, w: u32, h: u32) -> Option<(Texture, TextureView)> {
-        let tex = device
-            .create_texture(&TextureDescriptor {
-                label: Some("p3d_depth"),
-                size: Extent3d::d2(w.max(1), h.max(1)),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Depth24PlusStencil8,
-                usage: TextureUsages::RENDER_ATTACHMENT,
-            })
-            .ok()?;
-        let view = tex.create_view(&TextureViewDescriptor::default()).ok()?;
-        Some((tex, view))
-    }
-
-    fn upload_mesh(device: &Device, label: &str, data: (Vec<u8>, Vec<u8>, u32)) -> Option<MeshGpu> {
-        let (v, i, ic) = data;
-        let vb = device
-            .create_buffer_init(&BufferInitDescriptor {
-                label: Some(label),
-                contents: &v,
-                usage: BufferUsages::VERTEX,
-            })
-            .ok()?;
-        let ib = device
-            .create_buffer_init(&BufferInitDescriptor {
-                label: Some(label),
-                contents: &i,
-                usage: BufferUsages::INDEX,
-            })
-            .ok()?;
-        Some(MeshGpu { vb, ib, icount: ic })
-    }
-
-    fn init_gpu_backend(&mut self, backends: Backends, format: TextureFormat, w: u32, h: u32) -> bool {
+    fn init_gpu_backend(
+        &mut self,
+        backends: Backends,
+        format: TextureFormat,
+        shadow_size: u32,
+        w: u32,
+        h: u32,
+    ) -> bool {
         let instance = Instance::new(backends);
         let Some(adapter) = instance.enumerate_adapters().into_iter().next() else {
+            self.last_err = "no GPU adapter".to_string();
             return false;
         };
-        let Ok((device, queue)) = adapter.request_device(&DeviceDescriptor::default()) else {
-            return false;
+        let (device, queue) = match adapter.request_device(&DeviceDescriptor::default()) {
+            Ok(dq) => dq,
+            Err(e) => {
+                self.last_err = format!("device: {}", e);
+                return false;
+            }
         };
-        let Ok(mut surface) = instance.create_surface(SurfaceTarget::WebCanvas(0)) else {
-            return false;
+        let mut surface = match instance.create_surface(SurfaceTarget::WebCanvas(0)) {
+            Ok(s) => s,
+            Err(e) => {
+                self.last_err = format!("surface: {}", e);
+                return false;
+            }
         };
         let pw = w.max(1);
         let ph = h.max(1);
@@ -1700,146 +1444,201 @@ impl Physics3dState {
             present_mode: PresentMode::Fifo,
             alpha_mode: CompositeAlphaMode::Opaque,
         };
-        if surface.configure(&device, &cfg).is_err() {
+        if let Err(e) = surface.configure(&device, &cfg) {
+            self.last_err = format!("surface.configure: {}", e);
             return false;
         }
-        let shader = match device.create_shader_module(&ShaderModuleDescriptor {
-            label: Some("p3d_wgsl"),
-            source: ShaderSource::Wgsl(SCENE_WGSL),
-        }) {
-            Ok(s) => s,
+
+        let rcfg = Render3dConfig::new(format).with_shadow_map_size(shadow_size);
+        let mut renderer = match Render3d::with_config(&device, &queue, rcfg) {
+            Ok(r) => r,
             Err(e) => {
-                self.last_err = format!("shader: {}", e);
-                return false;
-            }
-        };
-        let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("p3d_bgl"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                },
-            }],
-        });
-        let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("p3d_pl"),
-            bind_group_layouts: &[&bgl],
-        });
-        let mesh_attrs = [
-            VertexAttribute { format: VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-            VertexAttribute { format: VertexFormat::Float32x3, offset: 12, shader_location: 1 },
-            VertexAttribute { format: VertexFormat::Float32x2, offset: 24, shader_location: 2 },
-        ];
-        let inst_attrs = [
-            VertexAttribute { format: VertexFormat::Float32x4, offset: 0, shader_location: 3 },
-            VertexAttribute { format: VertexFormat::Float32x4, offset: 16, shader_location: 4 },
-            VertexAttribute { format: VertexFormat::Float32x4, offset: 32, shader_location: 5 },
-            VertexAttribute { format: VertexFormat::Float32x4, offset: 48, shader_location: 6 },
-        ];
-        let vbls = [
-            VertexBufferLayout {
-                array_stride: 32,
-                step_mode: VertexStepMode::Vertex,
-                attributes: &mesh_attrs,
-            },
-            VertexBufferLayout {
-                array_stride: 64,
-                step_mode: VertexStepMode::Instance,
-                attributes: &inst_attrs,
-            },
-        ];
-        let targets = [ColorTargetState {
-            format,
-            blend: None,
-            write_mask: ColorWrites::ALL,
-        }];
-        let pipeline = match device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("p3d_pipe"),
-            layout: Some(&pl),
-            vertex: VertexState {
-                module: &shader,
-                entry_point: "vs_main",
-                buffers: &vbls,
-            },
-            fragment: Some(FragmentState {
-                module: &shader,
-                entry_point: "fs_main",
-                targets: &targets,
-            }),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                front_face: FrontFace::Ccw,
-                cull_mode: Some(Face::Back),
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth24PlusStencil8,
-                depth_write_enabled: true,
-                depth_compare: CompareFunction::Less,
-                stencil: StencilState::default(),
-            }),
-            multisample: MultisampleState::default(),
-        }) {
-            Ok(p) => p,
-            Err(e) => {
-                self.last_err = format!("pipeline: {}", e);
+                self.last_err = format!("render3d: {}", e);
                 return false;
             }
         };
 
-        let Ok(cam_buf) = device.create_buffer(&BufferDescriptor {
-            label: Some("p3d_cam_ubo"),
-            size: UBO_BYTES as u64,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }) else {
+        // Upload high-craft procedural 3D meshes
+        let Ok(floor_m) = renderer.upload_mesh(&build_floor_mesh()) else {
             return false;
         };
-        let Ok(cam_bg) = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("p3d_cam_bg"),
-            layout: &bgl,
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: BindingResource::Buffer {
-                    buffer: &cam_buf,
-                    offset: 0,
-                    size: None,
-                },
-            }],
-        }) else {
+        let Ok(bevel_m) = renderer.upload_mesh(&build_beveled_box_mesh(0.13)) else {
+            return false;
+        };
+        let mut sph_data = uv_sphere(1.0, 28, 18);
+        sph_data.compute_tangents();
+        let Ok(sphere_m) = renderer.upload_mesh(&sph_data) else {
+            return false;
+        };
+        let Ok(gem_m) = renderer.upload_mesh(&build_gem_mesh()) else {
+            return false;
+        };
+        let Ok(capsule_m) = renderer.upload_mesh(&build_capsule_mesh(10, 24)) else {
             return false;
         };
 
-        let Some(floor_mesh) = Self::upload_mesh(&device, "p3d_floor", build_cube_mesh()) else {
+        // Upload procedural PBR textures with mipmaps (512x512 pedestal, 128x128 Damascus & magma)
+        let (pd_alb, pd_nrm, pd_orm) = gen_pedestal_textures(512, false);
+        let Ok(pd_alb_t) = renderer.upload_texture_rgba8(512, 512, &pd_alb) else {
             return false;
         };
-        let Some(bevel_mesh) = Self::upload_mesh(&device, "p3d_bevel", build_beveled_box_mesh(0.13)) else {
+        let Ok(pd_nrm_t) = renderer.upload_texture_rgba8_linear(512, 512, &pd_nrm) else {
             return false;
         };
-        let Some(sphere_mesh) = Self::upload_mesh(&device, "p3d_sphere", build_sphere_mesh(20, 32, false)) else {
-            return false;
-        };
-        let Some(gem_mesh) = Self::upload_mesh(&device, "p3d_gem", build_gem_mesh()) else {
-            return false;
-        };
-        let Some(capsule_mesh) = Self::upload_mesh(&device, "p3d_capsule", build_capsule_mesh(10, 24)) else {
-            return false;
-        };
-        let Some(sky_mesh) = Self::upload_mesh(&device, "p3d_sky", build_sphere_mesh(12, 20, true)) else {
+        let Ok(pd_orm_t) = renderer.upload_texture_rgba8_linear(512, 512, &pd_orm) else {
             return false;
         };
 
-        let inst_cap = MAX_BODIES + 8;
-        let Ok(inst_buf) = device.create_buffer(&BufferDescriptor {
-            label: Some("p3d_inst_buf"),
-            size: (inst_cap * 64) as u64,
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let (pl_alb, pl_nrm, pl_orm) = gen_pedestal_textures(512, true);
+        let Ok(pl_alb_t) = renderer.upload_texture_rgba8(512, 512, &pl_alb) else {
+            return false;
+        };
+        let Ok(pl_nrm_t) = renderer.upload_texture_rgba8_linear(512, 512, &pl_nrm) else {
+            return false;
+        };
+        let Ok(pl_orm_t) = renderer.upload_texture_rgba8_linear(512, 512, &pl_orm) else {
+            return false;
+        };
+
+        let (dm_alb, dm_nrm, dm_orm) = gen_damascus_textures(128);
+        let Ok(dm_alb_t) = renderer.upload_texture_rgba8(128, 128, &dm_alb) else {
+            return false;
+        };
+        let Ok(dm_nrm_t) = renderer.upload_texture_rgba8_linear(128, 128, &dm_nrm) else {
+            return false;
+        };
+        let Ok(dm_orm_t) = renderer.upload_texture_rgba8_linear(128, 128, &dm_orm) else {
+            return false;
+        };
+
+        let (mg_alb, mg_nrm, mg_orm) = gen_magma_textures(128);
+        let Ok(mg_alb_t) = renderer.upload_texture_rgba8(128, 128, &mg_alb) else {
+            return false;
+        };
+        let Ok(mg_nrm_t) = renderer.upload_texture_rgba8_linear(128, 128, &mg_nrm) else {
+            return false;
+        };
+        let Ok(mg_orm_t) = renderer.upload_texture_rgba8_linear(128, 128, &mg_orm) else {
+            return false;
+        };
+
+        // Upload PBR materials
+        let Ok(floor_dark) = renderer.upload_material(&Material3d {
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 1.0,
+            roughness: 1.0,
+            normal_scale: 0.75,
+            albedo_tex: Some(pd_alb_t),
+            normal_tex: Some(pd_nrm_t),
+            mr_tex: Some(pd_orm_t),
+            ..Material3d::default()
         }) else {
             return false;
         };
-        let Some((depth_tex, depth_view)) = Self::create_depth(&device, pw, ph) else {
+        let Ok(floor_light) = renderer.upload_material(&Material3d {
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 1.0,
+            roughness: 1.0,
+            normal_scale: 0.65,
+            albedo_tex: Some(pl_alb_t),
+            normal_tex: Some(pl_nrm_t),
+            mr_tex: Some(pl_orm_t),
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(gold_24k) = renderer.upload_material(&Material3d {
+            base_color: [1.00, 0.74, 0.22, 1.0],
+            metallic: 0.96,
+            roughness: 0.10,
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(rose_gold) = renderer.upload_material(&Material3d {
+            base_color: [0.96, 0.56, 0.44, 1.0],
+            metallic: 0.95,
+            roughness: 0.11,
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(platinum) = renderer.upload_material(&Material3d {
+            base_color: [0.88, 0.92, 0.98, 1.0],
+            metallic: 0.96,
+            roughness: 0.08,
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(damascus) = renderer.upload_material(&Material3d {
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 1.0,
+            roughness: 1.0,
+            normal_scale: 0.55,
+            albedo_tex: Some(dm_alb_t),
+            normal_tex: Some(dm_nrm_t),
+            mr_tex: Some(dm_orm_t),
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(ruby) = renderer.upload_material(&Material3d {
+            base_color: [0.68, 0.015, 0.065, 1.0],
+            metallic: 0.45,
+            roughness: 0.05,
+            emissive: [0.16, 0.005, 0.02],
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(emerald) = renderer.upload_material(&Material3d {
+            base_color: [0.012, 0.48, 0.16, 1.0],
+            metallic: 0.45,
+            roughness: 0.05,
+            emissive: [0.004, 0.14, 0.045],
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(sapphire) = renderer.upload_material(&Material3d {
+            base_color: [0.02, 0.16, 0.78, 1.0],
+            metallic: 0.45,
+            roughness: 0.05,
+            emissive: [0.01, 0.06, 0.22],
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(amethyst) = renderer.upload_material(&Material3d {
+            base_color: [0.36, 0.03, 0.72, 1.0],
+            metallic: 0.45,
+            roughness: 0.05,
+            emissive: [0.12, 0.015, 0.24],
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(diamond) = renderer.upload_material(&Material3d {
+            base_color: [0.86, 0.94, 1.00, 1.0],
+            metallic: 0.72,
+            roughness: 0.045,
+            emissive: [0.14, 0.20, 0.28],
+            ..Material3d::default()
+        }) else {
+            return false;
+        };
+        let Ok(magma) = renderer.upload_material(&Material3d {
+            base_color: [1.0, 0.85, 0.70, 1.0],
+            metallic: 0.25,
+            roughness: 0.22,
+            emissive: [0.68, 0.16, 0.015],
+            normal_scale: 1.15,
+            albedo_tex: Some(mg_alb_t),
+            normal_tex: Some(mg_nrm_t),
+            mr_tex: Some(mg_orm_t),
+            ..Material3d::default()
+        }) else {
             return false;
         };
 
@@ -1848,50 +1647,32 @@ impl Physics3dState {
             queue,
             surface,
             format,
-            pipeline,
-            cam_buf,
-            cam_bg,
-            floor_mesh,
-            bevel_mesh,
-            sphere_mesh,
-            gem_mesh,
-            capsule_mesh,
-            sky_mesh,
-            inst_buf,
-            inst_cap,
-            depth_tex,
-            depth_view,
+            renderer,
+            meshes: MeshBank {
+                floor: floor_m,
+                bevel: bevel_m,
+                sphere: sphere_m,
+                gem: gem_m,
+                capsule: capsule_m,
+            },
+            mats: MaterialBank {
+                floor_dark,
+                floor_light,
+                gold_24k,
+                rose_gold,
+                platinum,
+                damascus,
+                ruby,
+                emerald,
+                sapphire,
+                amethyst,
+                diamond,
+                magma,
+            },
             cfg_w: pw,
             cfg_h: ph,
         });
         true
-    }
-
-    fn push_mesh_instances(&mut self, mesh: MeshKind) -> (u32, u32) {
-        let start = (self.inst_bytes.len() / 64) as u32;
-        let mut count = 0u32;
-        for vb in self.bodies.iter() {
-            if vb.mesh != mesh {
-                continue;
-            }
-            if let Some(b) = self.world.body(vb.handle) {
-                let p = b.position();
-                let q = b.rotation();
-                let spd = b.linear_velocity().length();
-                let glow = (vb.spec.glow + (spd * 0.035).min(0.42)).min(1.0);
-                push_f32s(
-                    &mut self.inst_bytes,
-                    &[
-                        p.x, p.y, p.z, glow,
-                        q.x, q.y, q.z, q.w,
-                        vb.scale.x, vb.scale.y, vb.scale.z, vb.spec.mat_id,
-                        vb.spec.color[0], vb.spec.color[1], vb.spec.color[2], vb.spec.color[3],
-                    ],
-                );
-                count += 1;
-            }
-        }
-        (start, count)
     }
 
     fn step_and_render(&mut self, dt: f32, pw: u32, ph: u32) -> bool {
@@ -1908,7 +1689,7 @@ impl Physics3dState {
         self.pitch += (self.target_pitch - self.pitch) * damp;
         self.dist += (self.target_dist - self.dist) * damp;
 
-        // Step pure-Fero 3D rigid-body physics (1 step at 60fps; 2 substeps only on slow dt)
+        // Step pure-Fero 3D rigid-body physics
         if clamped_dt > 0.020 {
             let sub_dt = clamped_dt * 0.5;
             self.world.step(sub_dt);
@@ -1917,90 +1698,20 @@ impl Physics3dState {
             self.world.step(clamped_dt);
         }
 
-        let target = Vec3::new(0.0, 1.85, 0.0);
-        let cp = self.pitch.cos();
-        let cam_pos = Vec3::new(
-            target.x + self.yaw.sin() * cp * self.dist,
-            target.y + self.pitch.sin() * self.dist,
-            target.z + self.yaw.cos() * cp * self.dist,
-        );
+        let cam = Camera3d {
+            target: Vec3::new(0.0, 1.85, 0.0),
+            distance: self.dist,
+            pitch_rad: self.pitch,
+            yaw_rad: self.yaw,
+            near: 0.25,
+            far: 95.0,
+            mode: CameraMode::Perspective {
+                fov_y_rad: 42.0f32.to_radians(),
+            },
+        };
         let aspect = (pw.max(1) as f32) / (ph.max(1) as f32);
-        let proj = Mat4::perspective_rh(44.0f32.to_radians(), aspect, 0.2, 110.0);
-        let view = Mat4::look_at_rh(cam_pos, target, Vec3::Y);
-        let vp = proj.mul_mat4(&view);
-        self.last_view_proj = vp;
-        self.last_cam_pos = cam_pos;
+        self.last_camera = cam;
         self.last_aspect = aspect;
-
-        // Collect up to 12 spatially deduplicated shadow & jewel-caustic casters!
-        // Pass 1: Gems, Magma Orbs, Spheres & Capsules (vibrant colored floor caustics!)
-        // Pass 2: Ground-level Bullion Bars (merges stacked bars at same XZ into 1 shadow!)
-        let mut caster_pos: Vec<[f32; 4]> = Vec::with_capacity(MAX_CASTERS);
-        let mut caster_col: Vec<[f32; 4]> = Vec::with_capacity(MAX_CASTERS);
-        for pass in 0..2 {
-            for vb in self.bodies.iter() {
-                if caster_pos.len() >= MAX_CASTERS {
-                    break;
-                }
-                let is_hero = vb.mesh != MeshKind::BevelBox || vb.spec.mat_id > 1.5;
-                if (pass == 0 && !is_hero) || (pass == 1 && is_hero) {
-                    continue;
-                }
-                if let Some(b) = self.world.body(vb.handle) {
-                    let p = b.position();
-                    if p.y > 5.8 {
-                        continue;
-                    }
-                    // Deduplicate stacked bodies sharing the same XZ footprint
-                    let mut dup = false;
-                    for existing in caster_pos.iter() {
-                        let dx = existing[0] - p.x;
-                        let dz = existing[2] - p.z;
-                        if dx * dx + dz * dz < 0.72 {
-                            dup = true;
-                            break;
-                        }
-                    }
-                    if !dup {
-                        caster_pos.push([p.x, p.y, p.z, vb.bound_radius]);
-                        caster_col.push(vb.spec.floor_caustic);
-                    }
-                }
-            }
-        }
-        let caster_count = caster_pos.len();
-        while caster_pos.len() < MAX_CASTERS {
-            caster_pos.push([0.0, -50.0, 0.0, 0.01]);
-            caster_col.push([0.0, 0.0, 0.0, 0.0]);
-        }
-
-        // Pack all instances by mesh group
-        self.inst_bytes.clear();
-        // Instance 0: Studio Sky Dome (mat_id = 5.0)
-        push_f32s(
-            &mut self.inst_bytes,
-            &[
-                cam_pos.x, cam_pos.y, cam_pos.z, 0.0,
-                0.0, 0.0, 0.0, 1.0,
-                52.0, 52.0, 52.0, 5.0,
-                0.0, 0.0, 0.0, 0.5,
-            ],
-        );
-        // Instance 1: Black Mirror Obsidian Floor (mat_id = 4.0)
-        push_f32s(
-            &mut self.inst_bytes,
-            &[
-                0.0, -0.5, 0.0, 0.0,
-                0.0, 0.0, 0.0, 1.0,
-                34.0, 0.5, 34.0, 4.0,
-                0.05, 0.06, 0.09, 0.14,
-            ],
-        );
-        let (bevel_start, bevel_count) = self.push_mesh_instances(MeshKind::BevelBox);
-        let (sphere_start, sphere_count) = self.push_mesh_instances(MeshKind::Sphere);
-        let (gem_start, gem_count) = self.push_mesh_instances(MeshKind::Gem);
-        let (cap_start, cap_count) = self.push_mesh_instances(MeshKind::Capsule);
-        let total_inst = self.inst_bytes.len() / 64;
 
         let Some(ref mut g) = self.gpu else {
             return false;
@@ -2015,114 +1726,136 @@ impl Physics3dState {
                 alpha_mode: CompositeAlphaMode::Opaque,
             };
             if g.surface.configure(&g.device, &cfg).is_ok() {
-                if let Some((dt, dv)) = Self::create_depth(&g.device, pw, ph) {
-                    g.depth_tex = dt;
-                    g.depth_view = dv;
-                }
                 g.cfg_w = pw;
                 g.cfg_h = ph;
             }
         }
 
-        // Upload Camera + Floor Shadow/Caustic Casters UBO (zero per-frame alloc)
-        self.ubo_bytes.clear();
-        push_f32s(&mut self.ubo_bytes, &vp.to_cols_array());
-        push_f32s(&mut self.ubo_bytes, &[cam_pos.x, cam_pos.y, cam_pos.z, self.time]);
-        push_f32s(
-            &mut self.ubo_bytes,
-            &[if self.is_light { 1.0 } else { 0.0 }, caster_count as f32, 0.0, 0.0],
-        );
-        for c in caster_pos.iter() {
-            push_f32s(&mut self.ubo_bytes, c);
-        }
-        for cc in caster_col.iter() {
-            push_f32s(&mut self.ubo_bytes, cc);
-        }
-        let _ = g.queue.write_buffer(&g.cam_buf, 0, &self.ubo_bytes);
+        // Configure Scene3d lighting, shadows, SSAO, bloom, FXAA, and PBR vs Cel-Shaded mode
+        let is_cel = self.render_style == 1;
+        self.scene.clear_draws();
+        self.scene.camera = cam;
+        self.scene.sun_dir = Vec3::new(0.42, 0.84, 0.36).normalize();
+        self.scene.shadow_radius = 12.5;
+        self.scene.shadow_bias = 0.0005;
+        self.scene.shadow_normal_bias = 0.020;
+        self.scene.ao_strength = 0.62;
+        self.scene.bloom_threshold = 1.25;
+        self.scene.bloom_intensity = if self.is_light { 0.22 } else { 0.36 };
+        self.scene.fxaa_enabled = true;
 
-        if total_inst > g.inst_cap {
-            let next_cap = (total_inst * 2).max(128);
-            if let Ok(nb) = g.device.create_buffer(&BufferDescriptor {
-                label: Some("p3d_inst_buf"),
-                size: (next_cap * 64) as u64,
-                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }) {
-                g.inst_buf = nb;
-                g.inst_cap = next_cap;
-            }
+        if self.is_light {
+            self.scene.sun_color = [1.0, 0.97, 0.90];
+            self.scene.sun_intensity = 3.2;
+            self.scene.sky_ambient = [0.58, 0.64, 0.74];
+            self.scene.ground_ambient = [0.32, 0.30, 0.28];
+            self.scene.fog_color = [0.76, 0.80, 0.87];
+            self.scene.fog_density = 0.036;
+            self.scene.fog_height_falloff = 0.10;
+            self.scene.clear_color = [0.76, 0.80, 0.87];
+            self.scene.exposure = 0.96;
+        } else {
+            self.scene.sun_color = [1.0, 0.94, 0.82];
+            self.scene.sun_intensity = 3.4;
+            self.scene.sky_ambient = [0.14, 0.22, 0.38];
+            self.scene.ground_ambient = [0.10, 0.075, 0.05];
+            self.scene.fog_color = [0.012, 0.017, 0.032];
+            self.scene.fog_density = 0.046;
+            self.scene.fog_height_falloff = 0.08;
+            self.scene.clear_color = [0.012, 0.017, 0.032];
+            self.scene.exposure = if is_cel { 0.92 } else { 1.06 };
         }
-        if !self.inst_bytes.is_empty() {
-            let _ = g.queue.write_buffer(&g.inst_buf, 0, &self.inst_bytes);
+
+        if is_cel {
+            self.scene.toon_strength = 0.92;
+            self.scene.rim_strength = 0.72;
+            self.scene.outline_strength = 0.78;
+            self.scene.studio_ibl_strength = 0.20;
+            self.scene.saturation = 1.18;
+        } else {
+            self.scene.toon_strength = 0.0;
+            self.scene.rim_strength = 0.0;
+            self.scene.outline_strength = 0.0;
+            self.scene.studio_ibl_strength = 0.95;
+            self.scene.saturation = 1.06;
+        }
+
+        // Studio overhead accent spotlight for extra pedestal drama
+        self.scene.add_light(Light3d::spot(
+            Vec3::new(-4.5, 9.5, 4.5),
+            Vec3::new(0.42, -0.84, -0.35),
+            [0.82, 0.92, 1.0],
+            38.0,
+            24.0,
+            0.28,
+            0.68,
+        ));
+
+        // Ground pedestal (does not cast shadow onto itself, receives crisp PCF shadows + HBAO)
+        let floor_mat = if self.is_light {
+            g.mats.floor_light
+        } else {
+            g.mats.floor_dark
+        };
+        let floor_xf = Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0));
+        self.scene.add_instance(
+            Instance3d::new(g.meshes.floor, floor_mat, floor_xf).with_cast_shadow(false),
+        );
+
+        // Submit all physics bodies + attach dynamic point lights to magma orbs & hero gems!
+        let mut dyn_lights = 0usize;
+        let pulse = 0.88 + 0.16 * (self.time * 3.4).sin();
+        for vb in self.bodies.iter() {
+            if let Some(b) = self.world.body(vb.handle) {
+                let p = b.position();
+                let q = b.rotation();
+                let xf = Mat4::from_scale_rotation_translation(vb.scale, q, p);
+                let spd = b.linear_velocity().length();
+                let kinetic = (spd * 0.045).min(0.65);
+                let ec = vb.mat.velocity_emissive();
+                let extra_e = if vb.mat == MatKind::Magma {
+                    [ec[0] * pulse, ec[1] * pulse, ec[2] * pulse, 0.55 + kinetic]
+                } else {
+                    [ec[0], ec[1], ec[2], kinetic]
+                };
+
+                self.scene.add_instance(
+                    Instance3d::new(g.meshes.get(vb.mesh), g.mats.get(vb.mat), xf)
+                        .with_emissive(extra_e),
+                );
+
+                if dyn_lights < MAX_DYNAMIC_LIGHTS && p.y < 8.0 {
+                    if let Some((lcol, lint, lrange)) = vb.mat.light_spec() {
+                        let boost = if vb.mat == MatKind::Magma {
+                            pulse
+                        } else {
+                            0.75 + kinetic * 0.5
+                        };
+                        self.scene.add_light(Light3d::point(
+                            p + Vec3::new(0.0, 0.15, 0.0),
+                            lcol,
+                            lint * boost,
+                            lrange,
+                        ));
+                        dyn_lights += 1;
+                    }
+                }
+            }
         }
 
         let Ok(frame) = g.surface.get_current_texture() else {
             return false;
         };
         let view = frame.create_view();
-        let clear = if self.is_light {
-            Color { r: 0.88, g: 0.90, b: 0.95, a: 1.0 }
-        } else {
-            Color { r: 0.020, g: 0.026, b: 0.044, a: 1.0 }
-        };
-
         let mut enc = g.device.create_command_encoder(&CommandEncoderDescriptor {
-            label: Some("p3d_enc"),
+            label: Some("p3d_render3d_enc"),
         });
+        if let Err(e) = g
+            .renderer
+            .render(&g.device, &g.queue, &mut enc, &view, pw, ph, &self.scene)
         {
-            let mut rpass = enc.begin_render_pass(&RenderPassDescriptor {
-                label: Some("p3d_pass"),
-                color_attachments: &[RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    load_op: LoadOp::Clear(clear),
-                    store_op: StoreOp::Store,
-                }],
-                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    view: &g.depth_view,
-                    depth_load_op: Some(LoadOp::Clear(1.0)),
-                    depth_store_op: Some(StoreOp::Store),
-                    stencil_load_op: None,
-                    stencil_store_op: None,
-                }),
-            });
-            rpass.set_pipeline(&g.pipeline);
-            rpass.set_bind_group(0, &g.cam_bg);
-            rpass.set_vertex_buffer(1, &g.inst_buf, 0);
-
-            // 1. Chamfered Bullion Bars & Cut Crystal Slabs (front-to-back for Early-Z!)
-            if bevel_count > 0 {
-                rpass.set_vertex_buffer(0, &g.bevel_mesh.vb, 0);
-                rpass.set_index_buffer(&g.bevel_mesh.ib, IndexFormat::Uint16, 0);
-                rpass.draw_indexed(g.bevel_mesh.icount, bevel_count, 0, 0, bevel_start);
-            }
-            // 2. Liquid Metal & Molten Magma Orbs
-            if sphere_count > 0 {
-                rpass.set_vertex_buffer(0, &g.sphere_mesh.vb, 0);
-                rpass.set_index_buffer(&g.sphere_mesh.ib, IndexFormat::Uint16, 0);
-                rpass.draw_indexed(g.sphere_mesh.icount, sphere_count, 0, 0, sphere_start);
-            }
-            // 3. 60-Facet Brilliant-Cut Precious Gemstones
-            if gem_count > 0 {
-                rpass.set_vertex_buffer(0, &g.gem_mesh.vb, 0);
-                rpass.set_index_buffer(&g.gem_mesh.ib, IndexFormat::Uint16, 0);
-                rpass.draw_indexed(g.gem_mesh.icount, gem_count, 0, 0, gem_start);
-            }
-            // 4. Machined Rose-Gold & Platinum Capsules
-            if cap_count > 0 {
-                rpass.set_vertex_buffer(0, &g.capsule_mesh.vb, 0);
-                rpass.set_index_buffer(&g.capsule_mesh.ib, IndexFormat::Uint16, 0);
-                rpass.draw_indexed(g.capsule_mesh.icount, cap_count, 0, 0, cap_start);
-            }
-            // 5. Black Mirror Obsidian Pedestal Floor (Early-Z skips all occluded pixels!)
-            rpass.set_vertex_buffer(0, &g.floor_mesh.vb, 0);
-            rpass.set_index_buffer(&g.floor_mesh.ib, IndexFormat::Uint16, 0);
-            rpass.draw_indexed(g.floor_mesh.icount, 1, 0, 0, 1);
-
-            // 6. Studio Backdrop Sky Dome LAST (Early-Z skips ~75% of screen pixels!)
-            rpass.set_vertex_buffer(0, &g.sky_mesh.vb, 0);
-            rpass.set_index_buffer(&g.sky_mesh.ib, IndexFormat::Uint16, 0);
-            rpass.draw_indexed(g.sky_mesh.icount, 1, 0, 0, 0);
+            self.last_err = format!("render: {}", e);
+            return false;
         }
         let _ = g.queue.submit(vec![enc.finish()]);
         let _ = frame.present();
@@ -2154,9 +1887,13 @@ impl Physics3dDemo {
         } else {
             TextureFormat::Bgra8Unorm
         };
-        self.inner
-            .borrow_mut()
-            .init_gpu_backend(Backends::BROWSER_WEBGPU, fmt, w.max(1) as u32, h.max(1) as u32)
+        self.inner.borrow_mut().init_gpu_backend(
+            Backends::BROWSER_WEBGPU,
+            fmt,
+            2048,
+            w.max(1) as u32,
+            h.max(1) as u32,
+        )
     }
 
     /// Initializes Browser WebGL2 backend on `globalThis.__fero_webgl_canvas`.
@@ -2164,6 +1901,7 @@ impl Physics3dDemo {
         self.inner.borrow_mut().init_gpu_backend(
             Backends::BROWSER_WEBGL,
             TextureFormat::Rgba8Unorm,
+            1024,
             w.max(1) as u32,
             h.max(1) as u32,
         )
@@ -2174,7 +1912,12 @@ impl Physics3dDemo {
         self.inner.borrow_mut().load_scene(scene_id);
     }
 
-    /// Syncs website Dark/Light theme into 3D studio lighting & obsidian floor shading.
+    /// Switches render style (`0` = HDR PBR + Studio IBL, `1` = Stylized Cel-Shaded + Outlines).
+    pub fn set_render_style(&self, style_id: i32) {
+        self.inner.borrow_mut().render_style = if style_id == 1 { 1 } else { 0 };
+    }
+
+    /// Syncs website Dark/Light theme into 3D studio lighting & pedestal shading.
     pub fn set_site_theme(&self, is_light: bool) {
         self.inner.borrow_mut().is_light = is_light;
     }
@@ -2196,7 +1939,9 @@ impl Physics3dDemo {
 
     /// Fires a glowing molten orb, cut diamond, or 24K gold sphere along the 3D camera ray.
     pub fn launch_at(&self, ndc_x: f64, ndc_y: f64) {
-        self.inner.borrow_mut().launch_at(ndc_x as f32, ndc_y as f32);
+        self.inner
+            .borrow_mut()
+            .launch_at(ndc_x as f32, ndc_y as f32);
     }
 
     /// Drops a treasure shower of cut gemstones, 24K gold bullion, capsules, and orbs from above.
@@ -2223,7 +1968,7 @@ impl Physics3dDemo {
             .step_and_render(dt as f32, pw.max(1) as u32, ph.max(1) as u32)
     }
 
-    /// Returns the last initialization error message (empty on success).
+    /// Returns the last initialization or render error message (empty on success).
     pub fn last_error(&self) -> String {
         self.inner.borrow().last_err.clone()
     }

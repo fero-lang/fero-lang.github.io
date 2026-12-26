@@ -1494,7 +1494,7 @@ async function initPhysics3dWasm() {
           title: t("eco.p3d.modal.title"),
           sub: t("eco.p3d.modal.sub"),
           file: "physics3d-wasm/src/lib.fr",
-          pills: ["physics (3D)", "WebGPU · WebGL2", "Pure Fero"],
+          pills: ["physics (3D)", "render3d PBR", "WebGPU · WebGL2"],
           code: PHYSICS3D_SOURCE_EXCERPT,
         });
       }
@@ -1504,8 +1504,8 @@ async function initPhysics3dWasm() {
   let demo = null;
   let gpuActive = false;
   try {
-    const mod = await import("./wasm/fero_physics3d.js?v=4");
-    await mod.default("./wasm/fero_physics3d.wasm?v=4");
+    const mod = await import("./wasm/fero_physics3d.js?v=5");
+    await mod.default("./wasm/fero_physics3d.wasm?v=5");
     demo = new mod.Physics3dDemo();
     demo.set_site_theme(document.documentElement.getAttribute("data-theme") === "light");
 
@@ -1516,9 +1516,11 @@ async function initPhysics3dWasm() {
     canvas.width = pw;
     canvas.height = ph;
 
+    const forceWebgl = new URLSearchParams(window.location.search).get("p3d") === "webgl";
+
     await withGpuCanvasSlot(async () => {
-      // 1. Prefer WebGPU
-      if (navigator.gpu) {
+      // 1. Prefer WebGPU (unless ?p3d=webgl is explicitly requested for testing)
+      if (navigator.gpu && !forceWebgl) {
         try {
           const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
           const device = adapter ? await adapter.requestDevice() : null;
@@ -1531,11 +1533,14 @@ async function initPhysics3dWasm() {
             const err = await device.popErrorScope();
             if (ok && !err) {
               gpuActive = true;
-              engineEl.textContent = "WebGPU · 3D PBR + IBL ✓";
+              engineEl.textContent = "WebGPU · render3d PBR ✓";
               engineEl.classList.add("tele-ok");
+            } else {
+              console.warn("[p3d] WebGPU fallback:", err?.message || demo.last_error());
             }
           }
-        } catch {
+        } catch (e) {
+          console.warn("[p3d] WebGPU exception:", e);
           gpuActive = false;
         }
       }
@@ -1552,8 +1557,10 @@ async function initPhysics3dWasm() {
         globalThis.__fero_webgl_canvas = canvas;
         if (demo.init_webgl(pw, ph) && demo.step_and_render(0.016, pw, ph)) {
           gpuActive = true;
-          engineEl.textContent = "WebGL2 · 3D PBR + IBL ✓";
+          engineEl.textContent = "WebGL2 · render3d PBR ✓";
           engineEl.classList.add("tele-ok");
+        } else {
+          console.warn("[p3d] WebGL2 init failed:", demo.last_error());
         }
       }
     });
@@ -1582,6 +1589,17 @@ async function initPhysics3dWasm() {
         btn.classList.add("is-active");
         demo.set_scene(Number(btn.getAttribute("data-scene") || 0));
       });
+    });
+  }
+  const styleBtn = document.getElementById("p3d-style-btn");
+  if (styleBtn) {
+    styleBtn.addEventListener("click", () => {
+      const next = styleBtn.getAttribute("data-style") === "1" ? 0 : 1;
+      styleBtn.setAttribute("data-style", String(next));
+      const key = next === 1 ? "eco.p3d.style.pbr" : "eco.p3d.style.cel";
+      styleBtn.setAttribute("data-i18n", key);
+      styleBtn.textContent = t(key);
+      demo.set_render_style(next);
     });
   }
   document.getElementById("p3d-rain-btn")?.addEventListener("click", () => demo.drop_rain());

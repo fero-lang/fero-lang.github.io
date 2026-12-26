@@ -553,8 +553,8 @@
           </div>
 
           <div class="imui-intro">
-            <h3 data-i18n="eco.p3d.title">Real-Time 3D Rigid-Body Physics Arena — Pure Fero physics + gpu</h3>
-            <p data-i18n="eco.p3d.sub">Switch between the Crown Bullion Treasury, Jewel Domino Spiral, and Royal Forge Hammer — 60-facet cut gemstones (Ruby, Emerald, Sapphire, Diamond), chamfered 24K gold &amp; platinum bullion, capsules, and real-time floor shadows &amp; caustics. Zero Three.js, zero C++ Bullet/PhysX.</p>
+            <h3 data-i18n="eco.p3d.title">Real-Time 3D Rigid-Body Physics Arena — Pure Fero physics + render3d + gpu</h3>
+            <p data-i18n="eco.p3d.sub">Powered by Fero's reusable render3d PBR engine on WebGPU/WebGL2: real-time directional PCF self-shadows, depth HBAO/SSAO contact occlusion, procedural Studio IBL &amp; normal/ORM textures, dynamic point lights, HDR bloom, FXAA 3.11, and live PBR / Cel-Shaded switching. Zero Three.js, zero C++ physics.</p>
           </div>
 
           <div class="p3d-toolbar">
@@ -564,6 +564,7 @@
               <button class="chip" type="button" data-scene="2" data-i18n="eco.p3d.s2">Royal Hammer</button>
             </div>
             <div class="p3d-actions">
+              <button class="btn btn-sm btn-secondary" id="p3d-style-btn" type="button" data-style="0" data-i18n="eco.p3d.style.cel">Cel-Shaded</button>
               <button class="btn btn-sm btn-primary" id="p3d-rain-btn" type="button" data-i18n="eco.p3d.rain">Gem Shower</button>
               <button class="btn btn-sm btn-secondary" id="p3d-blast-btn" type="button" data-i18n="eco.p3d.blast">Shockwave</button>
               <button class="btn btn-sm btn-secondary" id="p3d-reset-btn" type="button" data-i18n="eco.p3d.reset">Reset</button>
@@ -585,7 +586,7 @@
           <div class="imui-telemetry">
             <div class="tele-item">
               <span class="tele-label" data-i18n="eco.imui.stack">Wasm Stack</span>
-              <span class="tele-val tele-ok">physics · gpu · math</span>
+              <span class="tele-val tele-ok">physics · render3d · gpu</span>
             </div>
             <div class="tele-item">
               <span class="tele-label" data-i18n="eco.imui.renderer">Renderer</span>
